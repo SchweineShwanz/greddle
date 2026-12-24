@@ -86,7 +86,8 @@ const Engine = (() => {
 
   // Play part of a piece on a track. fadeIn/fadeOut are lengths in seconds (0 = none):
   // 3 ms where a clip starts or ends, a 5 ms crossfade where two pieces join.
-  function playSlice(buffer, trackId, when, offset, duration, fadeIn, fadeOut) {
+  // vol: [[time, gain], ...] in context time = the clip volume and volume line for this piece.
+  function playSlice(buffer, trackId, when, offset, duration, fadeIn, fadeOut, vol) {
     if (duration <= 0.0005) return null;
     const src = ctx.createBufferSource();
     src.buffer = buffer;
@@ -96,7 +97,13 @@ const Engine = (() => {
       g.gain.setValueAtTime(fadeIn ? 0 : 1, when);
       if (fadeIn) g.gain.linearRampToValueAtTime(1, when + Math.min(fadeIn, duration / 2));
       if (fadeOut) { g.gain.setValueAtTime(1, when + duration - Math.min(fadeOut, duration / 2)); g.gain.linearRampToValueAtTime(0, when + duration); }
-      src.connect(g); out = g;
+      out.connect(g); out = g;
+    }
+    if (vol && vol.length) {
+      const v = ctx.createGain();
+      v.gain.setValueAtTime(vol[0][1], Math.max(0, vol[0][0]));
+      for (let k = 1; k < vol.length; k++) v.gain.linearRampToValueAtTime(vol[k][1], vol[k][0]);
+      out.connect(v); out = v;
     }
     out.connect(trackNode(trackId).gain);
     src.start(when, offset, duration);

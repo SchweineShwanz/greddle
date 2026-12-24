@@ -4,7 +4,7 @@ const AdvImport = (() => {
   const $ = id => document.getElementById(id);
   const el = (...a) => App.el(...a);
   let S = null, cv = null, g = null, W = 0, H = 0, dpr = 1;
-  const RH = 36;
+  const RH = 58;
   const ICON = {
     loop: '<svg viewBox="0 0 20 18"><path d="M4 3l9 6-9 6z"/><path d="M15 5a5 5 0 0 1 0 8" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>',
     stop: '<svg viewBox="0 0 18 18"><rect x="4" y="4" width="10" height="10" rx="1.5"/></svg>',
@@ -17,8 +17,9 @@ const AdvImport = (() => {
   const origBpm = () => S.N * 60 / (S.b - S.a);
   const speed = () => P().bpm / origBpm();
   function reset() {
-    const dur = S.buf.duration, spb = 60 / P().bpm;
-    Object.assign(S, { a: 0, b: dur, N: Math.max(1, Math.round(dur / spb)), chan: S.buf.numberOfChannels > 1 ? 'Stereo' : 'Mono', preview: false, mode: 'Varispeed', semis: 0, prev: null, view: { t0: -dur * 0.04, span: dur * 1.12 } });
+    S.buf = S.orig; S.peaks = S.origPeaks; // undoes Trim too
+    const dur = S.buf.duration, spb = 60 / P().bpm, I = S.init;
+    Object.assign(S, { a: I ? I.a : 0, b: I ? I.b : dur, N: I ? I.N : Math.max(1, Math.round(dur / spb)), chan: S.buf.numberOfChannels > 1 ? 'Stereo' : 'Mono', preview: false, mode: 'Varispeed', semis: 0, prev: null, view: { t0: -dur * 0.04, span: dur * 1.12 } });
     S.unit = S.N % P().bpb === 0 ? 'bars' : 'beats';
   }
 
@@ -28,8 +29,13 @@ const AdvImport = (() => {
     try { await Engine.resume(); buf = await Engine.decode(await file.arrayBuffer()); }
     catch (e) { App.busy(false); App.toast('Could not read ' + file.name + ': ' + e.message); return; }
     App.busy(false);
-    S = { file, buf, name: file.name.replace(/\.[^.]+$/, ''), click: false, player: null };
-    S.peaks = makePeaks(buf);
+    start({ buf, name: file.name.replace(/\.[^.]+$/, '') });
+  }
+  // Align: the same fitting screen for a clip that is already in the song
+  function openClip(buf, name, init, title, onApply) { start({ buf, name, init, title, onApply }); }
+  function start(o) {
+    S = { buf: o.buf, orig: o.buf, name: o.name, init: o.init || null, title: o.title, onApply: o.onApply || null, click: false, player: null };
+    S.origPeaks = makePeaks(o.buf);
     reset();
     build();
     $('imp').classList.remove('hidden');
@@ -65,11 +71,13 @@ const AdvImport = (() => {
     const top = el('div', { class: 'mtop' });
     const back = el('button', { class: 'back', text: '‹', 'aria-label': 'Back' }); back.onclick = close;
     const rst = el('button', { class: 'c', text: 'Reset' });
-    rst.onclick = () => App.confirmDialog('Reset this import?', 'Selection, length, original tempo and channel choice go back to how they were when you opened the file.', 'Reset', () => { stopPlay(); reset(); refresh(); });
-    const atM = el('button', { class: 'c danger', text: 'Import at marker' }); atM.onclick = () => doImport('marker');
+    rst.onclick = () => App.confirmDialog('Reset this import?', 'Trim, selection, length, original tempo and channel choice go back to how they were when you opened the file.', 'Reset', () => { stopPlay(); reset(); refresh(); });
+    const atM = el('button', { class: 'c danger', text: S.onApply ? 'Apply' : 'Import at marker' }); atM.onclick = () => doImport(S.onApply ? 'apply' : 'marker');
+    if (S.onApply) atM.style.cssText = 'background:#c3adff!important;color:#1a1030!important';
     const atS = el('button', { class: 'c', text: 'Import at start' }); atS.onclick = () => doImport('start');
     const trim = el('button', { class: 'c', text: 'Trim ▾' }); trim.onclick = () => miniMenu(trim, [['Trim silence at start', () => trimSilence(true, false)], ['Trim silence at end', () => trimSilence(false, true)], ['Trim both', () => trimSilence(true, true)]]);
-    top.append(back, el('h1', { text: `Import · ${S.name} · ${(S.buf.sampleRate / 1000).toFixed(1).replace('.0', '')} kHz` }), trim, rst, atM, atS);
+    top.append(back, el('h1', { text: S.title || `Import · ${S.name} · ${(S.buf.sampleRate / 1000).toFixed(1).replace('.0', '')} kHz` }), trim, rst, atM);
+    if (!S.onApply) top.append(atS);
     const area = el('div', { class: 'icv' }); cv = el('canvas'); area.append(cv); g = cv.getContext('2d');
     // row 1: selection
     const r1 = el('div', { class: 'irow' });
@@ -212,20 +220,20 @@ const AdvImport = (() => {
     g.fillStyle = 'rgba(127,212,224,.18)'; g.fillRect(xa, 0, xb - xa, RH);
     const k0 = Math.floor((S.view.t0 - S.a) / beatLen), k1 = Math.ceil((S.view.t0 + S.view.span - S.a) / beatLen);
     const showBeats = beatLen / S.view.span * W > 6;
-    g.font = '600 12px system-ui, sans-serif'; g.textBaseline = 'top';
+    g.font = '700 15px system-ui, sans-serif'; g.textBaseline = 'top';
     for (let k = k0; k <= k1 && k - k0 < 4000; k++) {
       const bar = ((k % bpb) + bpb) % bpb === 0;
       if (!bar && !showBeats) continue;
       const x = Math.round(tx(S.a + k * beatLen)) + .5;
       g.strokeStyle = bar ? '#5a4b63' : '#2c2232'; g.beginPath(); g.moveTo(x, RH); g.lineTo(x, H); g.stroke();
-      if (bar && k >= 0 && k < S.N) { g.fillStyle = '#f2edf4'; g.fillText(String(k / bpb + 1), x + 4, 4); }
-      else if (bar) { g.fillStyle = '#6f6377'; g.fillText(String(Math.floor(k / bpb) + 1), x + 4, 4); }
+      if (bar && k >= 0 && k < S.N) { g.fillStyle = '#f2edf4'; g.fillText(String(k / bpb + 1), x + 5, 8); }
+      else if (bar) { g.fillStyle = '#6f6377'; g.fillText(String(Math.floor(k / bpb) + 1), x + 5, 8); }
     }
     g.fillStyle = '#ab9fb2'; g.font = '11px system-ui, sans-serif'; g.textBaseline = 'middle';
-    g.fillText('⌕ ⇔  swipe = move view · pinch = zoom', 8, RH - 10);
+    g.fillText('⌕ ⇔  swipe = move view · pinch = zoom', 8, RH - 11);
     g.strokeStyle = '#3b3042'; g.beginPath(); g.moveTo(0, RH - .5); g.lineTo(W, RH - .5); g.stroke();
     // waveform of the file
-    const wy = RH + 16, wh = H - RH - 32, mid = wy + wh / 2, amp = wh / 2 - 4;
+    const wy = RH + 12, wh = H - RH - 26, mid = wy + wh / 2, amp = wh / 2 - 4;
     const fx1 = tx(0), fx2 = tx(dur);
     g.fillStyle = 'rgba(127,212,224,.14)'; g.fillRect(fx1, wy, fx2 - fx1, wh);
     g.strokeStyle = '#7fd4e0'; g.strokeRect(fx1 + .5, wy + .5, fx2 - fx1 - 1, wh - 1);
@@ -373,6 +381,7 @@ const AdvImport = (() => {
         for (let c = 0; c < sel.numberOfChannels; c++) result.getChannelData(c).set(sel.getChannelData(c).subarray(0, Math.min(sel.length, outFrames)));
       } else if (S.mode === 'Varispeed') result = await Engine.renderVarispeed(sel, speed(), outFrames);
       if (S.mode === 'Stretch' && (Math.abs(speed() - 1) >= 1e-4 || S.semis)) result = await Engine.renderStretch(sel, speed(), S.semis, outFrames, p => { $('busyText').textContent = `Stretching… ${Math.round(p * 100)}%`; });
+      if (at === 'apply') { App.busy(false); const N = S.N, cb = S.onApply; close(); cb(result, N); return; }
       $('busyText').textContent = 'Saving…';
       await Media.fromAudioBuffer(S.buf, S.name + ' (original)', 'original');
       const f = await Media.fromAudioBuffer(result, S.name, 'import');
@@ -383,5 +392,5 @@ const AdvImport = (() => {
     } catch (e) { App.busy(false); App.toast('Import failed: ' + e.message); }
   }
 
-  return { open };
+  return { open, openClip };
 })();

@@ -106,28 +106,36 @@ input:focus,select:focus{outline:2px solid var(--play);outline-offset:1px}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 
 /* advanced import */
-#imp .icv{flex:1;position:relative;min-height:0}
-#imp canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none}
-#imp .irow{height:50px;flex:none;display:flex;gap:8px;align-items:center;padding:0 10px;border-top:1px solid var(--line);background:var(--panel)}
-#imp .irow.w{background:var(--side)}
-#imp .irow .lab{font-size:12px;color:var(--dim)}
-#imp .ib{min-height:38px;display:grid;place-items:center;padding:0 12px;text-align:center}
-#imp .ib svg{width:18px;height:18px;fill:currentColor}
-#imp .ib svg.line{fill:none;stroke:currentColor;stroke-width:1.6}
-#imp .sq{width:38px;padding:0}
-#imp .seg{display:flex;border-radius:9px;overflow:hidden;border:1px solid var(--line);flex:none}
-#imp .seg button{border:0;border-radius:0;min-height:38px;padding:0 10px;text-align:center}
-#imp .seg button.on{background:var(--play);color:#0b2226;font-weight:700}
-#imp .seg.w button.on{background:var(--warp);color:#1a1030}
-#imp .on2{border-color:var(--loop);color:var(--loop);background:#3a3018}
-#imp .pv.on2{border-color:var(--warp);color:#e2d8ff;background:#2c2040}
-#imp input.bpm{width:92px;font-weight:700;text-align:center;min-height:38px}
-#imp .pitch{display:flex;align-items:center;gap:6px;color:#8a7e91}
-#imp .pitch b{border:1px dashed #4a3d52;border-radius:9px;padding:8px 10px}
-#imp .info{font-size:12px;color:var(--dim);flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fsx .icv{flex:1;position:relative;min-height:0}
+.fsx canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none}
+.fsx .irow{height:50px;flex:none;display:flex;gap:8px;align-items:center;padding:0 10px;border-top:1px solid var(--line);background:var(--panel)}
+.fsx .irow.w{background:var(--side)}
+.fsx .irow .lab{font-size:12px;color:var(--dim)}
+.fsx .ib{min-height:38px;display:grid;place-items:center;padding:0 12px;text-align:center}
+.fsx .ib svg{width:18px;height:18px;fill:currentColor}
+.fsx .ib svg.line{fill:none;stroke:currentColor;stroke-width:1.6}
+.fsx .sq{width:38px;padding:0}
+.fsx .seg{display:flex;border-radius:9px;overflow:hidden;border:1px solid var(--line);flex:none}
+.fsx .seg button{border:0;border-radius:0;min-height:38px;padding:0 10px;text-align:center}
+.fsx .seg button.on{background:var(--play);color:#0b2226;font-weight:700}
+.fsx .seg.w button.on{background:var(--warp);color:#1a1030}
+.fsx .on2{border-color:var(--loop);color:var(--loop);background:#3a3018}
+.fsx .pv.on2{border-color:var(--warp);color:#e2d8ff;background:#2c2040}
+.fsx input.bpm{width:92px;font-weight:700;text-align:center;min-height:38px}
+.fsx .pitch{display:flex;align-items:center;gap:6px;color:#8a7e91}
+.fsx .pitch b{border:1px dashed #4a3d52;border-radius:9px;padding:8px 10px}
+.fsx .info{font-size:12px;color:var(--dim);flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 /* long tag names stay short in menus; the track name gets the room */
 .thead .chip{max-width:72px;overflow:hidden;text-overflow:ellipsis;flex:0 1 auto}
 .thead .tn{flex:1 1 auto}
 .tagrow span:nth-child(2){overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 #meter{position:absolute;left:0;right:0;top:-1px;height:3px;background:#2a2030;pointer-events:none}
 #meterFill{height:100%;width:0;background:#9be39b}
+#clipLed{position:absolute;right:6px;top:-15px;font-size:9px;font-weight:800;letter-spacing:.5px;padding:1px 5px;border-radius:4px;background:var(--rec);color:#1a0d0c;pointer-events:none}
+button.val.tap{min-height:34px!important;width:auto!important;min-width:64px;padding:0 8px!important;text-align:center!important;border:1px dashed #4a3d52!important;background:transparent!important;color:var(--ink)!important;font-size:12px;font-weight:600}
+.mgrid .sl .val{flex:none}
+#pop .grid2 button{min-height:42px}
+.fsx .ib.c{text-align:center}
+.fsx .sl2{display:flex;align-items:center;gap:8px;flex:1;max-width:340px}
+.fsx .sl2 input{flex:1}
+.fsx .tab{font-size:12px;font-weight:700;color:var(--warp)}

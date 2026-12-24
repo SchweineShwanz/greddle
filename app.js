@@ -1,6 +1,6 @@
 // Greddle - arrangement screen, transport, projects, tags, quick import.
 'use strict';
-const VERSION = 'v0.2.2';
+const VERSION = 'v0.3';
 const $ = id => document.getElementById(id);
 const COLORS = ['#7fd4e0', '#c3adff', '#ffad73', '#9be39b', '#ff8a80', '#f2c94c', '#f28ad0', '#a0b4ff'];
 const DEFAULT_COLOR = '#b8aec0';
@@ -57,7 +57,7 @@ const App = (() => {
     for (const id of ids) { const f = await DB.getFile(id); if (f) files.set(id, f); }
     P = p;
     if (P.view) Object.assign(V, P.view);
-    selClip = null; selTrack = null;
+    selClip = null; selTrack = null; undoS.length = 0; redoS.length = 0; updateUndo();
     try { localStorage.setItem('greddle_last', P.id); } catch (e) {}
     applyAll(); Engine.setClick(clickOn ? +$('mClickVol').value : 0);
     T.pos = startPoint();
@@ -77,7 +77,8 @@ const App = (() => {
     applyTrack(t);
     return t;
   }
-  function addClip(t, fileId, start, len, offset = 0) { const c = { id: P.nextClip++, file: fileId, start, len, offset }; t.clips.push(c); return c; }
+  function addClip(t, fileId, start, len, offset = 0) { const c = { id: P.nextClip++, file: fileId, start, len, offset, gain: 1, env: null, mute: false }; t.clips.push(c); t.clips.sort(byStart); return c; }
+  const byStart = (a, b) => a.start - b.start;
   function songEnd() { let e = 0; for (const t of P.tracks) for (const c of t.clips) e = Math.max(e, c.start + c.len); return e; }
 
   // ---------- demo song (first start) ----------
@@ -174,17 +175,19 @@ const App = (() => {
     const out = [], s = spb();
     for (const t of P.tracks) for (const c of t.clips) {
       const x = Math.max(a, c.start), y = Math.min(b, c.start + c.len);
-      if (y <= x) continue;
+      if (y <= x || c.mute) continue;
       const f = files.get(c.file); if (!f) continue;
-      let fo = c.offset + (x - c.start) * s;
+      let fo = c.offset + (x - c.start) * s, beat = x, dur = (y - x) * s, skipped = false;
+      // a clip that starts before its file (sound slid later): silence first
+      if (fo < 0) { const k = Math.min(-fo, dur); beat += k / s; dur -= k; fo = 0; skipped = true; }
       const fileDur = f.length / f.rate;
-      let dur = Math.min((y - x) * s, fileDur - fo);
+      dur = Math.min(dur, fileDur - fo);
       const cd = f.chunkFrames / f.rate;
-      let beat = x;
+      let first = true;
       while (dur > 0.0005) {
         const i = Math.floor(fo / cd + 1e-9), within = fo - i * cd, n = Math.min(dur, cd - within);
-        out.push({ t, c, f, i, within, n, beat, first: beat === x, last: n >= dur - 1e-6, clipStart: x === c.start, clipEnd: Math.abs(y - (c.start + c.len)) < 1e-6 });
-        fo += n; dur -= n; beat += n / s;
+        out.push({ t, c, f, i, within, n, beat, first, last: n >= dur - 1e-6, clipStart: x === c.start || skipped, clipEnd: Math.abs(y - (c.start + c.len)) < 1e-6 });
+        fo += n; dur -= n; beat += n / s; first = false;
       }
     }
     return out;
@@ -206,7 +209,7 @@ const App = (() => {
       if (!p.last && buf.extra) { dur = Math.min(p.n + buf.extra, buf.duration - p.within); fadeOut = buf.extra; }
       const late = Engine.now() - when;
       if (late > 0) { when += late; off += late; dur -= late; fadeIn = 0; }
-      if (dur > 0.002) track(Engine.playSlice(buf, p.t.id, when, off, dur, fadeIn, fadeOut));
+      if (dur > 0.002) track(Engine.playSlice(buf, p.t.id, when, off, dur, fadeIn, fadeOut, volPoints(p.c, p.beat + (when - tAt(pass, p.beat)) / s, when, dur)));
     }
     for (let k = Math.ceil(a - 1e-9); k < b; k++) track(Engine.click(tAt(pass, k), k % P.bpb === 0));
     return b;
@@ -243,10 +246,10 @@ const App = (() => {
   }
   function halt() { Engine.stopAll(T.sources); clearInterval(T.tick); T.sources = []; T.passes = []; T.playing = false; }
   function pause() { T.pos = currentBeat(); halt(); T.paused = true; updateBar(); draw(); }
-  function stop() { halt(); T.paused = false; T.pos = startPoint(); updateBar(); draw(); }
+  function stop() { halt(); T.paused = false; T.pos = startPoint(); clearClipLed(); updateBar(); draw(); }
   function restartIfPlaying() { if (!T.playing) return; const b = currentBeat(); halt(); T.paused = true; T.pos = b; play(); }
   function toSongStart() {
-    const was = T.playing; halt(); T.paused = false;
+    const was = T.playing; halt(); T.paused = false; clearClipLed();
     P.marker = P.songStart; P.sel = null; V.sx = Math.max(0, P.songStart * V.ppb - 40); clampScroll(); dirty();
     if (was) play(); else { updateBar(); renderHeads(); draw(); }
   }
@@ -268,17 +271,18 @@ const App = (() => {
     const step = () => { if (!T.playing) { rafOn = false; draw(); meterDraw(true); return; } follow(); draw(); meterDraw(); requestAnimationFrame(step); };
     requestAnimationFrame(step);
   }
-  // one meter: the whole song's level; red when the safety limiter is catching peaks
+  // one meter: the whole song's level. Red only above 0 dB; the clip light stays on until Stop or Song start.
   let hold = 0;
   function meterDraw(off) {
     const fill = $('meterFill'); if (!fill) return;
     if (off) { fill.style.width = '0%'; return; }
-    const { peak, reduction } = Engine.level();
+    const { peak } = Engine.level();
     const db = peak > 0 ? 20 * Math.log10(peak) : -60;
     fill.style.width = Math.max(0, Math.min(100, (db + 48) / 48 * 100)) + '%';
-    if (peak >= 0.89) hold = performance.now() + 1500; // the limiter only works above -1 dB
+    if (peak > 1.0001) { hold = performance.now() + 1500; $('clipLed').classList.remove('hidden'); }
     fill.style.background = performance.now() < hold ? '#ff5a4e' : db > -6 ? '#ffcf5a' : '#9be39b';
   }
+  const clearClipLed = () => $('clipLed').classList.add('hidden');
   let touching = false;
   function follow() {
     if (touching) return;
@@ -312,7 +316,8 @@ const App = (() => {
     });
     const ey = top + P.tracks.length * V.trackH - V.sy;
     g.fillStyle = '#8a7e91'; g.font = '12px system-ui, sans-serif'; g.textBaseline = 'middle';
-    g.fillText('Empty track: import audio from the Menu and it gets a number', 10, ey + Math.min(V.trackH, 40) / 2);
+    if (selTrack === 'empty') { g.fillStyle = 'rgba(255,255,255,.04)'; g.fillRect(0, ey, W, V.trackH); g.fillStyle = '#8a7e91'; }
+    g.fillText('Empty track: paste or import here and it gets a number', 10, ey + Math.min(V.trackH, 40) / 2);
     g.restore();
     if (P.sel) {
       const x1 = beatToX(P.sel.a), x2 = beatToX(P.sel.b);
@@ -344,13 +349,27 @@ const App = (() => {
         g.fillRect(x, y1, 1, Math.max(1, y2 - y1));
       }
     }
+    if (c.mute) {
+      g.save(); roundRect(x1 + 1, py, x2 - x1 - 2, ph, 6); g.clip();
+      g.fillStyle = 'rgba(23,17,26,.55)'; g.fillRect(x1, py, x2 - x1, ph);
+      g.strokeStyle = col + '66'; g.beginPath();
+      for (let k = Math.floor(x1 / 10) * 10 - ph; k < x2; k += 10) { g.moveTo(k, py + ph); g.lineTo(k + ph, py); }
+      g.stroke(); g.restore();
+    }
+    if (c.env || (c.gain != null && Math.abs(c.gain - 1) > 0.001)) {
+      g.strokeStyle = '#ffcf5a'; g.lineWidth = 1.2; g.beginPath();
+      const gy = v => py + 4 + (1 - volPos(v * (c.gain ?? 1))) * (ph - 8);
+      const pts = c.env && c.env.length ? c.env : [[0, 1], [c.len, 1]];
+      pts.forEach(([b, v], k) => { const X = beatToX(c.start + b), Y = gy(v); k ? g.lineTo(X, Y) : g.moveTo(X, Y); });
+      g.stroke(); g.lineWidth = 1;
+    }
     const sel = selClip && selClip.clip === c;
     g.strokeStyle = sel ? '#ffffff' : col; g.lineWidth = sel ? 2 : 1;
     roundRect(x1 + 1.5, py + .5, x2 - x1 - 3, ph - 1, 6); g.stroke(); g.lineWidth = 1;
     if (sel && P.sel) { const a = Math.max(P.sel.a, c.start), b = Math.min(P.sel.b, c.start + c.len); if (b > a) { g.fillStyle = 'rgba(255,255,255,.14)'; g.fillRect(beatToX(a), py, (b - a) * V.ppb, ph); } }
     if (x2 - x1 > 40 && f) {
       g.fillStyle = '#f2edf4'; g.font = '600 11px system-ui, sans-serif'; g.textBaseline = 'top';
-      g.save(); g.beginPath(); g.rect(x1, py, x2 - x1 - 4, 16); g.clip(); g.fillText(f.name, Math.max(x1, 0) + 6, py + 3); g.restore();
+      g.save(); g.beginPath(); g.rect(x1, py, x2 - x1 - 4, 16); g.clip(); g.fillText((c.mute ? 'muted · ' : '') + f.name, Math.max(x1, 0) + 6, py + 3); g.restore();
     }
     g.globalAlpha = 1;
   }
@@ -393,14 +412,23 @@ const App = (() => {
     P.tracks.forEach(t => {
       const row = el('div', { class: 'head' + (selTrack === t ? ' sel' : ''), style: `height:${V.trackH}px` });
       const num = el('button', { class: 'num', style: `color:${colorOf(t)}` }, label(t), el('small', { text: t.name }));
-      num.onclick = () => { selTrack = selTrack === t ? null : t; selClip = null; renderHeads(); draw(); };
+      num.onclick = () => {
+        if (isDouble('num' + t.id, 0, 0)) { selTrack = t; selClip = null; renderHeads(); draw(); const r = num.getBoundingClientRect(); clipMenu({ track: t, clip: null }, r.right + 4, r.top); return; }
+        selTrack = selTrack === t ? null : t; selClip = null; renderHeads(); draw();
+      };
       const ms = el('button', { class: 'ms' + (t.ms ? ' ' + t.ms : ''), 'aria-label': 'Normal, mute or solo', text: t.ms === 'm' ? 'M' : t.ms === 's' ? 'S' : '–' });
-      ms.onclick = () => { t.ms = t.ms === '' ? 'm' : t.ms === 'm' ? 's' : ''; applyAll(); renderHeads(); draw(); dirty(); };
+      ms.onclick = () => { remember(); t.ms = t.ms === '' ? 'm' : t.ms === 'm' ? 's' : ''; applyAll(); renderHeads(); draw(); dirty(); };
       const dd = el('button', { class: 'dd', 'aria-label': 'Track dropdown', html: '<svg viewBox="0 0 12 12"><path d="M2 4l4 4 4-4"/></svg>' });
       dd.onclick = () => openTrackPop(t, row);
       row.append(num, ms, dd); box.append(row);
     });
-    box.append(el('div', { class: 'head empty', style: `height:${V.trackH}px`, html: '<span class="num">T–<small>empty</small></span>' }));
+    const eh = el('div', { class: 'head empty' + (selTrack === 'empty' ? ' sel' : ''), style: `height:${V.trackH}px` });
+    const en = el('button', { class: 'num', html: 'T–<small>empty</small>' });
+    en.onclick = () => {
+      if (isDouble('numE', 0, 0)) { selTrack = 'empty'; selClip = null; renderHeads(); draw(); const r = en.getBoundingClientRect(); clipMenu({ track: null, clip: null }, r.right + 4, r.top); return; }
+      selTrack = selTrack === 'empty' ? null : 'empty'; selClip = null; renderHeads(); draw();
+    };
+    eh.append(en); box.append(eh);
   }
 
   // ---------- popups ----------
@@ -415,17 +443,17 @@ const App = (() => {
     pop.style.top = Math.max(4, Math.min(H - r.height - 60, y)) + 'px';
     pop.style.left = Math.max(4, Math.min(Wd - r.width - 4, x)) + 'px';
   }
-  function slider(label, min, max, step, val, fmt, on, reset) {
+  function slider(label, min, max, step, val, fmt, on, reset, onStart) {
     const r = el('label', { class: 'row' });
     const inp = el('input', { type: 'range', min, max, step, value: val });
     const v = el('span', { class: 'val', text: fmt(val) });
     inp.oninput = () => { on(+inp.value); v.textContent = fmt(+inp.value); };
     let lastDown = 0;
-    inp.addEventListener('pointerdown', () => { const n = performance.now(); if (n - lastDown < 320) { setTimeout(() => { inp.value = reset; on(reset); v.textContent = fmt(reset); }, 0); } lastDown = n; });
+    inp.addEventListener('pointerdown', () => { if (onStart) onStart(); const n = performance.now(); if (n - lastDown < 320) { setTimeout(() => { inp.value = reset; on(reset); v.textContent = fmt(reset); }, 0); } lastDown = n; });
     r.append(el('span', { class: 'lbl', text: label }), inp, v);
     return r;
   }
-  const dbFmt = v => v <= 0.001 ? '−∞' : (20 * Math.log10(v) >= 0 ? '' : '') + (20 * Math.log10(v)).toFixed(1) + ' dB';
+  const dbFmt = v => { if (v <= 0.001) return '−∞'; const d = 20 * Math.log10(v); return (d > 0.05 ? '+' : d < -0.05 ? '−' : '') + Math.abs(d).toFixed(1) + ' dB'; };
   const panFmt = v => Math.abs(v) < 0.025 ? 'C' : (v < 0 ? 'L' : 'R') + Math.round(Math.abs(v) * 100);
   function openTrackPop(t, row) {
     if (popOpenFor('track:' + t.id)) { closePop(); return; }
@@ -438,13 +466,13 @@ const App = (() => {
     pen.onclick = () => { closePop(); renameTagDialog(t); };
     head.append(pen);
     pop.append(head,
-      slider('Volume', 0, 1.5, 0.01, t.vol, dbFmt, v => { t.vol = v; applyTrack(t); dirty(); }, 1),
-      slider('Pan', -1, 1, 0.05, t.pan, panFmt, v => { t.pan = v; applyTrack(t); dirty(); }, 0));
+      fader('Volume', t.vol, v => { t.vol = v; applyTrack(t); dirty(); }, remember),
+      slider('Pan', -1, 1, 0.05, t.pan, panFmt, v => { t.pan = v; applyTrack(t); dirty(); }, 0, remember));
     let armed = false;
     const del = el('button', { text: 'Delete track' });
     del.onclick = () => {
       if (!armed) { armed = true; del.textContent = 'Tap again to delete ' + label(t); del.classList.add('danger'); return; }
-      P.tracks = P.tracks.filter(x => x !== t); closePop(); applyAll(); renderHeads(); restartIfPlaying(); draw(); dirty();
+      remember(); P.tracks = P.tracks.filter(x => x !== t); closePop(); applyAll(); renderHeads(); restartIfPlaying(); draw(); dirty();
       toast(label(t) + ' deleted. The audio stays stored.');
     };
     pop.append(del);
@@ -484,7 +512,7 @@ const App = (() => {
       };
       paint();
       const done = el('button', { class: 'primary', text: 'Done' });
-      done.onclick = () => { t.name = name.value.trim() || t.name; t.tag = chosen; close(); renderHeads(); draw(); dirty(); };
+      done.onclick = () => { remember(); t.name = name.value.trim() || t.name; t.tag = chosen; close(); renderHeads(); draw(); dirty(); };
       const cancel = el('button', { text: 'Cancel' }); cancel.onclick = close;
       d.append(el('h3', { text: `${label(t)} · rename and tag` }),
         el('div', { class: 'grid2', style: 'gap:14px' },
@@ -569,7 +597,7 @@ const App = (() => {
       if (!h) gest.long = setTimeout(() => { if (gest && gest.kind === 'rpending') { gest.kind = 'done'; rulerMenu(x); } }, LONG_MS);
     } else {
       gest = { kind: 'tpending', x0: x, y0: y, sx0: V.sx, sy0: V.sy };
-      gest.long = setTimeout(() => { if (gest && gest.kind === 'tpending') { gest.kind = 'done'; toast('Long press = mute selection (comes in v0.3)'); } }, LONG_MS);
+      gest.long = setTimeout(() => { if (gest && gest.kind === 'tpending') { gest.kind = 'done'; const h = hitClip(x, y); if (h && h.clip) { if (navigator.vibrate) navigator.vibrate(15); toggleMute(h); } } }, LONG_MS);
     }
   });
   cv.addEventListener('pointermove', e => {
@@ -648,8 +676,13 @@ const App = (() => {
   function trackTap(x, y) {
     const h = hitClip(x, y);
     clearTimeout(tapTimer);
-    if (h && h.clip && isDouble('clip' + h.clip.id, x, y)) { toast('Double tap = clip menu (comes in v0.3)'); return; }
-    tapTimer = setTimeout(() => { selClip = h && h.clip ? (selClip && selClip.clip === h.clip ? null : h) : null; draw(); }, h && h.clip ? DOUBLE_MS : 0);
+    const r = cv.getBoundingClientRect();
+    if (h && h.clip && isDouble('clip' + h.clip.id, x, y)) { selClip = h; selTrack = null; renderHeads(); draw(); clipMenu(h, r.left + x + 10, r.top + y - 20); return; }
+    if (!(h && h.clip)) {
+      const lane = h ? 'lane' + h.track.id : (y >= lanesTop() ? 'laneE' : '');
+      if (lane && isDouble(lane, x, y)) { selClip = null; selTrack = h ? h.track : 'empty'; renderHeads(); draw(); clipMenu({ track: h ? h.track : null, clip: null }, r.left + x + 10, r.top + y - 20); return; }
+    }
+    tapTimer = setTimeout(() => { selClip = h && h.clip ? (selClip && selClip.clip === h.clip ? null : h) : null; if (selClip) selTrack = null; renderHeads(); draw(); }, DOUBLE_MS);
   }
   function startPinch() {
     if (gest && gest.long) clearTimeout(gest.long);
@@ -670,10 +703,295 @@ const App = (() => {
     draw();
   }, { passive: false });
 
+  // ---------- volume: fader scale in dB (fine steps around 0 dB), tap the number to type ----------
+  const posToDb = p => p <= 0.004 ? -Infinity : p >= 0.5 ? (p - 0.75) * 24 : -6 - (0.5 - p) / 0.5 * 54;
+  const dbToPos = d => d === -Infinity || d <= -60 ? 0 : d >= -6 ? Math.min(1, d / 24 + 0.75) : 0.5 - (-6 - d) / 54 * 0.5;
+  const fromPos = p => { const d = posToDb(p); return d === -Infinity ? 0 : Math.pow(10, d / 20); };
+  const volPos = gn => gn <= 0.001 ? 0 : dbToPos(20 * Math.log10(gn));
+  function fader(lbl, gain, on, onStart) {
+    const r = el('div', { class: 'row' });
+    const inp = el('input', { type: 'range', min: 0, max: 1, step: 0.001, value: volPos(gain) });
+    const v = el('button', { class: 'val tap', 'aria-label': lbl + ': type a value', text: dbFmt(gain) });
+    const set = gn => { inp.value = volPos(gn); v.textContent = dbFmt(gn); on(gn); };
+    inp.oninput = () => { const gn = fromPos(+inp.value); v.textContent = dbFmt(gn); on(gn); };
+    let lastDown = 0;
+    inp.addEventListener('pointerdown', () => { if (onStart) onStart(); const n = performance.now(); if (n - lastDown < 320) setTimeout(() => set(1), 0); lastDown = n; });
+    v.onclick = () => { if (onStart) onStart(); dbDialog(lbl, fromPos(+inp.value), set); };
+    r.append(el('span', { class: 'lbl', text: lbl }), inp, v);
+    r.setGain = set;
+    return r;
+  }
+  function dbDialog(title, gain, onSet) {
+    dialog((d, close) => {
+      const cur = gain <= 0.001 ? '' : (20 * Math.log10(gain)).toFixed(1);
+      const i = el('input', { type: 'text', inputmode: 'decimal', value: cur, style: 'font-size:20px;font-weight:700;text-align:center' });
+      i.addEventListener('focus', () => setTimeout(() => i.select(), 0));
+      const ok = el('button', { class: 'primary', text: 'Set' });
+      const apply = () => {
+        const t = i.value.trim().replace(',', '.').replace('−', '-');
+        let gn;
+        if (!t || /inf/i.test(t)) gn = 0;
+        else { const n = parseFloat(t); if (!isFinite(n)) { i.focus(); return; } gn = Math.pow(10, Math.min(6, Math.max(-60, n)) / 20); }
+        close(); onSet(gn);
+      };
+      ok.onclick = apply;
+      i.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); apply(); } });
+      const sign = el('button', { class: 'c', style: 'width:56px;font-size:18px', text: '±' });
+      sign.onclick = () => { const t = i.value.trim(); i.value = t.startsWith('-') || t.startsWith('−') ? t.slice(1) : '-' + t; };
+      const inf = el('button', { class: 'c', text: '−∞' }); inf.onclick = () => { close(); onSet(0); };
+      const c = el('button', { text: 'Cancel' }); c.onclick = close;
+      d.append(el('h3', { text: title + ' in dB' }), el('div', { style: 'display:flex;gap:8px;align-items:center' }, sign, i, inf),
+        el('p', { class: 'note', text: '0 dB = unchanged. Highest is +6 dB.' }), el('div', { class: 'btnrow' }, c, ok));
+      setTimeout(() => i.focus(), 60);
+    });
+  }
+
+  // ---------- clip volume and volume line ----------
+  function envAt(env, x) {
+    if (!env || !env.length) return 1;
+    if (x <= env[0][0]) return env[0][1];
+    for (let i = 1; i < env.length; i++) if (x <= env[i][0]) { const [x0, y0] = env[i - 1], [x1, y1] = env[i]; return x1 - x0 < 1e-9 ? y1 : y0 + (y1 - y0) * (x - x0) / (x1 - x0); }
+    return env[env.length - 1][1];
+  }
+  // the volume line between clip beats a and b, measured from a
+  function envSlice(env, a, b) {
+    if (!env || !env.length) return null;
+    const out = [[0, envAt(env, a)]];
+    for (const [x, y] of env) if (x > a + 1e-9 && x < b - 1e-9) out.push([x - a, y]);
+    out.push([b - a, envAt(env, b)]);
+    return out;
+  }
+  function volPoints(c, b0, when, dur) {
+    const gn = c.gain ?? 1;
+    if (!c.env && Math.abs(gn - 1) < 1e-4) return null;
+    const s = spb(), r0 = b0 - c.start, r1 = r0 + dur / s;
+    const pts = [[when, envAt(c.env, r0) * gn]];
+    if (c.env) for (const [x, v] of c.env) if (x > r0 && x < r1) pts.push([when + (x - r0) * s, v * gn]);
+    pts.push([when + dur, envAt(c.env, r1) * gn]);
+    return pts;
+  }
+
+  // ---------- rendering clips to audio (join, warp, align, edit clip preview) ----------
+  async function renderRange(clips, a, b, raw) {
+    const s = spb(), rate = Engine.rate(), frames = Math.max(1, Math.round((b - a) * s * rate));
+    let ch = 1; for (const c of clips) { const f = files.get(c.file); if (f && f.channels > 1) ch = 2; }
+    const out = Engine.createBuffer(ch, frames);
+    for (const c of clips) {
+      if (c.mute && !raw) continue;
+      const f = files.get(c.file); if (!f) continue;
+      const x = Math.max(a, c.start), y = Math.min(b, c.start + c.len); if (y <= x) continue;
+      const n = Math.round((y - x) * s * rate), o0 = Math.round((x - a) * s * rate);
+      const src = await Media.readRange(f, Math.round((c.offset + (x - c.start) * s) * f.rate), n);
+      const fade = Math.round(rate * 0.003), edgeA = Math.abs(x - c.start) < 1e-9, edgeB = Math.abs(y - c.start - c.len) < 1e-9, gn = c.gain ?? 1;
+      for (let k = 0; k < ch; k++) {
+        const d = src.getChannelData(Math.min(k, src.numberOfChannels - 1)), o = out.getChannelData(k);
+        let ev = 1;
+        for (let i = 0; i < n && o0 + i < frames; i++) {
+          let v = d[i];
+          if (!raw) {
+            if (c.env && i % 64 === 0) ev = envAt(c.env, (x - c.start) + i / rate / s);
+            v *= ev * gn;
+            if (edgeA && i < fade) v *= i / fade;
+            if (edgeB && n - i < fade) v *= (n - i) / fade;
+          }
+          o[o0 + i] += v;
+        }
+      }
+    }
+    return out;
+  }
+  const renderClip = (c, raw) => renderRange([{ ...c, start: 0 }], 0, c.len, raw);
+
+  // ---------- undo / redo (within this session) ----------
+  const undoS = [], redoS = [];
+  const snapshot = () => JSON.stringify({ tracks: P.tracks, tags: P.tags, nextTrack: P.nextTrack, loop: P.loop, songStart: P.songStart });
+  function remember() { if (!P) return; undoS.push(snapshot()); if (undoS.length > 80) undoS.shift(); redoS.length = 0; updateUndo(); }
+  function updateUndo() { $('bUndo').classList.toggle('soon', !undoS.length); $('bRedo').classList.toggle('soon', !redoS.length); }
+  async function restore(str) {
+    Object.assign(P, JSON.parse(str));
+    for (const t of P.tracks) for (const c of t.clips) if (!files.has(c.file)) { const f = await DB.getFile(c.file); if (f) files.set(f.id, f); }
+    selClip = null; selTrack = null; closePop(); afterEdit(); updateUndo();
+  }
+  function undo() { if (!undoS.length) { toast('Nothing to undo'); return; } redoS.push(snapshot()); restore(undoS.pop()); toast('Undone'); }
+  function redo() { if (!redoS.length) { toast('Nothing to redo'); return; } undoS.push(snapshot()); restore(redoS.pop()); toast('Redone'); }
+  function afterEdit() { applyAll(); renderHeads(); clampScroll(); restartIfPlaying(); draw(); dirty(); }
+
+  // ---------- editing: clips are only cut where an edit needs it ----------
+  const cEnd = c => c.start + c.len;
+  function sliceClip(c, a, b) {
+    const x = Math.max(a, c.start), y = Math.min(b, cEnd(c));
+    if (y - x < 1e-6) return null;
+    return { id: P.nextClip++, file: c.file, start: x, len: y - x, offset: c.offset + (x - c.start) * spb(), gain: c.gain ?? 1, env: envSlice(c.env, x - c.start, y - c.start), mute: !!c.mute };
+  }
+  function clearRegion(t, a, b) {
+    const keep = [];
+    for (const c of t.clips) {
+      if (cEnd(c) <= a + 1e-6 || c.start >= b - 1e-6) { keep.push(c); continue; }
+      const l = sliceClip(c, -Infinity, a), r = sliceClip(c, b, Infinity);
+      if (l) keep.push(l); if (r) keep.push(r);
+    }
+    t.clips = keep.sort(byStart);
+  }
+  const copyRegion = (t, a, b) => t.clips.map(c => sliceClip(c, a, b)).filter(Boolean).map(c => ({ ...c, start: c.start - a }));
+  function placeClips(t, list, at, len) {
+    clearRegion(t, at, at + len);
+    for (const c of list) t.clips.push({ ...c, id: P.nextClip++, start: c.start + at, env: c.env ? c.env.map(p => [...p]) : null });
+    t.clips.sort(byStart);
+  }
+  function splitAt(t, x) {
+    const c = t.clips.find(c => c.start < x - 1e-6 && cEnd(c) > x + 1e-6); if (!c) return;
+    t.clips.splice(t.clips.indexOf(c), 1, sliceClip(c, -Infinity, x), sliceClip(c, x, Infinity));
+  }
+  function rangeOf(h) {
+    if (h.clip) {
+      const c = h.clip; let a = c.start, b = cEnd(c), inSel = false;
+      if (P.sel && P.sel.b > a + 1e-6 && P.sel.a < b - 1e-6) { a = Math.max(a, P.sel.a); b = Math.min(b, P.sel.b); inSel = true; }
+      return { a, b, inSel };
+    }
+    if (!h.track) return null;
+    if (P.sel) return { a: P.sel.a, b: P.sel.b, inSel: true };
+    let e = 0; for (const c of h.track.clips) e = Math.max(e, cEnd(c));
+    return e > 0 ? { a: 0, b: e, inSel: false } : null;
+  }
+  const clipsIn = (t, a, b) => t ? t.clips.filter(c => cEnd(c) > a + 1e-6 && c.start < b - 1e-6) : [];
+  const barsTxt = (a, b) => { const b1 = Math.floor(a / P.bpb) + 1, b2 = Math.max(b1, Math.ceil(b / P.bpb - 1e-6)); return b1 === b2 ? 'bar ' + b1 : `bars ${b1}–${b2}`; };
+  const lenTxt = n => { const bars = n / P.bpb; return Math.abs(bars - Math.round(bars)) < 1e-6 ? `${Math.round(bars)} bar${Math.round(bars) === 1 ? '' : 's'}` : `${+n.toFixed(2)} beat${n === 1 ? '' : 's'}`; };
+  let clip = null; // the clipboard: { len, clips, name }
+  function toggleMute(h) {
+    const r = rangeOf(h); if (!r) return;
+    const t = h.track; remember();
+    splitAt(t, r.a); splitAt(t, r.b);
+    const inside = t.clips.filter(c => c.start >= r.a - 1e-6 && cEnd(c) <= r.b + 1e-6);
+    if (!inside.length) return;
+    const all = inside.every(c => c.mute);
+    inside.forEach(c => { c.mute = !all; });
+    selClip = null; afterEdit(); toast(all ? 'Unmuted' : 'Muted');
+  }
+  async function joinClips(t, a, b) {
+    const list = clipsIn(t, a, b); if (list.length < 2) return;
+    const x = Math.max(a, list[0].start), y = Math.min(b, Math.max(...list.map(cEnd)));
+    busy(true, 'Joining clips…');
+    try {
+      const buf = await renderRange(list, x, y);
+      const f = await Media.fromAudioBuffer(buf, t.name + ' (joined)', 'bounce');
+      files.set(f.id, f);
+      remember(); clearRegion(t, x, y); addClip(t, f.id, x, y - x);
+      busy(false); afterEdit(); toast(`${list.length} clips joined into one`);
+    } catch (e) { busy(false); toast('Join failed: ' + e.message); }
+  }
+  function clipMenu(h, x, y) {
+    if (!P) return;
+    closePop(); popOwner = 'clip';
+    const t = h.track, r = rangeOf(h), has = !!r && clipsIn(t, r.a, r.b).length > 0;
+    const title = !t ? 'T– · empty track' : h.clip ? `${label(t)} · ${(files.get(h.clip.file) || {}).name || t.name} · ${barsTxt(r.a, r.b)}${r.inSel ? ' (inside selection)' : ''}` : `${label(t)} · ${t.name}${r ? ' · ' + barsTxt(r.a, r.b) : ''}${r && r.inSel ? ' (selection)' : ' (whole track)'}`;
+    const target = () => t || newTrack(clip ? clip.name : 'track', null);
+    const done = msg => { closePop(); selClip = null; afterEdit(); if (msg) toast(msg); };
+    const b = (txt, ok, fn) => { const e = el('button', { text: txt }); if (!ok) e.disabled = true; e.onclick = () => { if (ok) fn(); }; return e; };
+    const outside = r && P.sel && (h.clip ? (h.clip.start < P.sel.a - 1e-6 || cEnd(h.clip) > P.sel.b + 1e-6) : t && t.clips.some(c => c.start < P.sel.a - 1e-6 || cEnd(c) > P.sel.b + 1e-6));
+    const joinR = P.sel ? { a: P.sel.a, b: P.sel.b } : h.clip ? null : r;
+    const at = P.sel ? P.sel.a : P.marker;
+    const grid = el('div', { class: 'grid2' },
+      b('Copy', has, () => { clip = { len: r.b - r.a, clips: copyRegion(t, r.a, r.b), name: t.name }; done(`Copied ${lenTxt(clip.len)}`); }),
+      b('Cut', has, () => { clip = { len: r.b - r.a, clips: copyRegion(t, r.a, r.b), name: t.name }; remember(); clearRegion(t, r.a, r.b); done(`Cut ${lenTxt(clip.len)}`); }),
+      b('Paste', !!clip, () => { remember(); const tt = target(); placeClips(tt, clip.clips, at, clip.len); done(`Pasted onto ${label(tt)} at ${barsTxt(at, at + clip.len)}`); }),
+      b('Delete', has, () => { remember(); clearRegion(t, r.a, r.b); done('Deleted'); }),
+      b('Fill selection', !!clip && !!P.sel, () => {
+        remember(); const tt = target(), A = P.sel.a, B = P.sel.b;
+        clearRegion(tt, A, B);
+        for (let s0 = A; s0 < B - 1e-6; s0 += clip.len) for (const c of clip.clips) { const part = sliceClip({ ...c, start: c.start + s0 }, s0, Math.min(B, s0 + clip.len)); if (part) tt.clips.push(part); }
+        tt.clips.sort(byStart); done(`Filled ${barsTxt(A, B)}`);
+      }),
+      b('Keep selection only', !!outside, () => {
+        remember();
+        if (h.clip) { const k = sliceClip(h.clip, P.sel.a, P.sel.b); t.clips.splice(t.clips.indexOf(h.clip), 1, ...(k ? [k] : [])); }
+        else t.clips = t.clips.map(c => sliceClip(c, P.sel.a, P.sel.b)).filter(Boolean);
+        done('Kept only the selection');
+      }),
+      b('Join clips', !!joinR && clipsIn(t, joinR.a, joinR.b).length > 1, () => { closePop(); joinClips(t, joinR.a, joinR.b); }),
+      b('Edit clip…', !!h.clip, () => { closePop(); EditClip.open(t, h.clip); }),
+      b('Mute selection', has, () => { closePop(); toggleMute(h); }),
+      b('Duplicate after', has, () => { remember(); placeClips(t, copyRegion(t, r.a, r.b), r.b, r.b - r.a); done(`Duplicated after, at ${barsTxt(r.b, 2 * r.b - r.a)}`); }));
+    pop.append(el('div', { class: 'note', style: 'font-size:13px;color:#ab9fb2', text: title }), grid,
+      el('div', { class: 'note', text: clip ? `Clipboard: ${lenTxt(clip.len)} from ${clip.name}` : 'Tap = select · Long press = mute' }));
+    showPop(x, y, 340);
+  }
+
+  // ---------- insert or remove bars (all tracks) ----------
+  function barsDialog() {
+    let mode = 'insert', from = Math.floor(P.marker / P.bpb) + 1, n = 1;
+    if (P.sel) { from = Math.floor(P.sel.a / P.bpb) + 1; n = Math.max(1, Math.ceil((P.sel.b - P.sel.a) / P.bpb - 1e-6)); }
+    dialog((d, close) => {
+      const segB = el('div', { class: 'btnrow' }), info = el('p', { class: 'note', style: 'font-size:13px' });
+      const go = el('button', { class: 'primary' });
+      const num = (get, set, min) => {
+        const v = el('b', { style: 'width:56px;text-align:center;font-size:18px' });
+        const mk = (t, dl) => { const e = repeatBtn(t, '', () => { set(Math.max(min, get() + dl)); paint(); }); e.style.width = '48px'; return e; };
+        const row = el('div', { style: 'display:flex;align-items:center;gap:8px' }, mk('−', -1), v, mk('+', 1));
+        row.paintV = () => { v.textContent = String(get()); };
+        return row;
+      };
+      const fr = num(() => from, v => { from = v; }, 1), nr = num(() => n, v => { n = v; }, 1);
+      const paint = () => {
+        segB.innerHTML = '';
+        [['insert', 'Insert bars'], ['remove', 'Remove bars']].forEach(([k, t]) => { const e = el('button', { class: k === mode ? (k === 'remove' ? 'danger' : 'primary') : '', text: t }); e.onclick = () => { mode = k; paint(); }; segB.append(e); });
+        fr.paintV(); nr.paintV();
+        const last = from + n - 1, bb = n === 1 ? `Bar ${from}` : `Bars ${from}–${last}`;
+        info.textContent = mode === 'insert' ? `${n} empty bar${n > 1 ? 's' : ''} ${n > 1 ? 'are' : 'is'} put in before bar ${from} on every track. Everything from there moves ${n} bar${n > 1 ? 's' : ''} later.` : `${bb} ${n > 1 ? 'are' : 'is'} removed from every track. Everything after moves ${n} bar${n > 1 ? 's' : ''} earlier.`;
+        go.textContent = (mode === 'insert' ? 'Insert ' : 'Remove ') + n + ' bar' + (n > 1 ? 's' : '');
+        go.className = mode === 'remove' ? 'danger' : 'primary';
+      };
+      go.onclick = () => { close(); applyBars(mode, (from - 1) * P.bpb, n * P.bpb); };
+      const c = el('button', { text: 'Cancel' }); c.onclick = close;
+      d.append(el('h3', { text: 'Insert or remove bars · all tracks' }), segB,
+        el('div', { style: 'display:flex;justify-content:space-between;align-items:center' }, el('span', { text: 'From bar' }), fr),
+        el('div', { style: 'display:flex;justify-content:space-between;align-items:center' }, el('span', { text: 'Number of bars' }), nr),
+        info, el('p', { class: 'note', text: 'If you made a selection, it fills these in.' }), el('div', { class: 'btnrow' }, c, go));
+      paint();
+    });
+  }
+  function applyBars(mode, X, dl) {
+    remember();
+    const mv = p => mode === 'insert' ? (p >= X - 1e-6 ? p + dl : p) : (p >= X + dl ? p - dl : p > X ? X : p);
+    for (const t of P.tracks) {
+      if (mode === 'insert') { splitAt(t, X); t.clips.forEach(c => { if (c.start >= X - 1e-6) c.start += dl; }); }
+      else { clearRegion(t, X, X + dl); t.clips.forEach(c => { if (c.start >= X + dl - 1e-6) c.start -= dl; }); }
+    }
+    P.songStart = mv(P.songStart); P.marker = mv(P.marker);
+    const ls = mv(P.loop.start), le = mv(P.loop.end); P.loop.start = ls; P.loop.end = le > ls ? le : ls + P.bpb;
+    P.sel = null; selClip = null;
+    afterEdit();
+    toast(`${dl / P.bpb} bar${dl / P.bpb > 1 ? 's' : ''} ${mode === 'insert' ? 'inserted' : 'removed'}`);
+  }
+
+  // ---------- small shared controls ----------
+  function repeatBtn(txt, lbl, fn) {
+    const b = el('button', { class: 'ib sq c', text: txt }); if (lbl) b.setAttribute('aria-label', lbl);
+    let t1 = 0, t2 = 0;
+    const stopR = () => { clearTimeout(t1); clearInterval(t2); };
+    b.addEventListener('pointerdown', e => { e.preventDefault(); fn(); t1 = setTimeout(() => { t2 = setInterval(fn, 60); }, 400); });
+    ['pointerup', 'pointerleave', 'pointercancel'].forEach(ev => b.addEventListener(ev, stopR));
+    window.addEventListener('pointerup', stopR);
+    return b;
+  }
+  function segBtns(opts, cur, cls, on) {
+    const s = el('div', { class: 'seg ' + (cls || '') });
+    opts.forEach(o => { const b = el('button', { class: o === cur ? 'on' : '', text: o }); b.onclick = () => on(o); s.append(b); });
+    return s;
+  }
+  const GRIDS = () => [['1 bar', P.bpb], ['1 beat', 1], ['1/2 beat', 0.5], ['1/4 beat', 0.25], ['1/8 beat', 0.125], ['1/16 beat', 0.0625]];
+  const gridName = v => (GRIDS().find(x => Math.abs(x[1] - v) < 1e-9) || ['?'])[0];
+  function gridMenu(cur, on) {
+    dialog((d, close) => {
+      d.append(el('h3', { text: 'Grid' }));
+      GRIDS().forEach(([t, v]) => { const b = el('button', { class: Math.abs(v - cur) < 1e-9 ? 'primary' : '', text: t }); b.onclick = () => { close(); on(v); }; d.append(b); });
+    });
+  }
+
   // ---------- quick import ----------
   let importAt = 'marker';
   async function quickImport(list) {
     const at = importAt === 'start' ? P.songStart : P.marker;
+    remember();
     let n = 0;
     for (const file of list) {
       try {
@@ -693,6 +1011,7 @@ const App = (() => {
   }
   // called by the advanced import screen when it has made its bounce
   function placeImported(f, beats, at) {
+    remember();
     files.set(f.id, f);
     const t = newTrack(f.name, null);
     addClip(t, f.id, at === 'start' ? P.songStart : P.marker, beats);
@@ -786,7 +1105,9 @@ const App = (() => {
   $('bLoop').onclick = () => { P.loop.on = !P.loop.on; updateBar(); restartIfPlaying(); draw(); dirty(); };
   $('bClick').onclick = () => { clickOn = !clickOn; Engine.setClick(clickOn ? +$('mClickVol').value : 0); updateBar(); };
   $('bRec').onclick = () => toast('Recording comes in v0.4');
-  $('bUndo').onclick = $('bRedo').onclick = () => toast('Undo and redo come in v0.3');
+  $('bUndo').onclick = undo;
+  $('bRedo').onclick = redo;
+  $('mBars').onclick = () => { $('menu').classList.add('hidden'); barsDialog(); };
   $('rDrop').onclick = $('rNum').onclick = () => toast('The recording track comes in v0.4');
   $('bMenu').onclick = async () => {
     closePop(); refreshLabels();
@@ -797,7 +1118,8 @@ const App = (() => {
   document.querySelectorAll('[data-close]').forEach(b => b.onclick = () => $(b.dataset.close).classList.add('hidden'));
   $('mGrid').onchange = e => { P.grid = e.target.value; draw(); dirty(); };
   $('mMeas').onchange = e => { P.bpb = +e.target.value; refreshLabels(); restartIfPlaying(); draw(); dirty(); };
-  $('mMaster').oninput = e => Engine.setMaster(+e.target.value);
+  $('mMaster').oninput = e => { Engine.setMaster(fromPos(+e.target.value)); $('mMasterVal').textContent = dbFmt(fromPos(+e.target.value)); };
+  $('mMasterVal').onclick = () => dbDialog('Master', fromPos(+$('mMaster').value), v => { $('mMaster').value = volPos(v); Engine.setMaster(v); $('mMasterVal').textContent = dbFmt(v); });
   $('mClickVol').oninput = e => { if (clickOn) Engine.setClick(+e.target.value); };
   $('mImpMarker').onclick = () => { importAt = 'marker'; $('fileIn').click(); };
   $('mImpStart').onclick = () => { importAt = 'start'; $('fileIn').click(); };
@@ -821,7 +1143,7 @@ const App = (() => {
     if (['INPUT', 'SELECT', 'TEXTAREA'].includes(e.target.tagName)) return;
     if (e.code === 'Space') { e.preventDefault(); T.playing ? pause() : play(); }
   });
-  document.addEventListener('pointerdown', e => { if (!pop.contains(e.target) && !e.target.closest('#zoomBtn') && !e.target.closest('.dd') && !e.target.closest('#pList')) closePop(); }, true);
+  document.addEventListener('pointerdown', e => { if (!pop.contains(e.target) && !e.target.closest('#zoomBtn') && !e.target.closest('.dd') && !e.target.closest('#pList') && !e.target.closest('#dlg') && !e.target.closest('#dim')) closePop(); }, true);
   // redraw after coming back from the file picker or another app (fixes the leftover image)
   const refresh = () => { if (P) { resize(); } };
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { wake(); setTimeout(refresh, 50); } });
@@ -841,6 +1163,6 @@ const App = (() => {
   }
   start().catch(e => { busy(false); toast('Start failed: ' + e.message); console.error(e); });
 
-  return { _pieces: (a, b) => pieces(a, b).map(q => ({ t: q.t.name, i: q.i, within: q.within, n: q.n, beat: q.beat })), get P() { return P; }, V, T, files, toast, busy, placeImported, el, dialog, confirmDialog, textInput, spb: () => spb(), save, dirty };
+  return { remember, afterEdit, renderClip, clearRegion, envSlice, envAt, fader, volPos, fromPos, dbFmt, label, colorOf, repeatBtn, segBtns, gridMenu, gridName, barsTxt, _pieces: (a, b) => pieces(a, b).map(q => ({ t: q.t.name, i: q.i, within: q.within, n: q.n, beat: q.beat })), get P() { return P; }, V, T, files, toast, busy, placeImported, el, dialog, confirmDialog, textInput, spb: () => spb(), save, dirty };
 })();
 window.Greddle = App;
