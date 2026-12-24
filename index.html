@@ -24,7 +24,7 @@
     </div>
     <div id="right"><canvas id="cv"></canvas></div>
   </div>
-  <div id="bar">
+  <div id="bar"><div id="meter" aria-hidden="true"><div id="meterFill"></div></div>
     <button id="bRec" class="rec soon" aria-label="Record"><svg viewBox="0 0 18 18"><circle cx="9" cy="9" r="6"/></svg></button>
     <button id="bPlay" class="play" aria-label="Play or pause"><svg viewBox="0 0 18 18" id="playIcon"><path d="M5 3l10 6-10 6z"/></svg></button>
     <button id="bStop" aria-label="Stop"><svg viewBox="0 0 18 18"><rect x="4" y="4" width="10" height="10" rx="1.5"/></svg></button>
@@ -88,6 +88,7 @@
 <script src="db.js"></script>
 <script src="engine.js"></script>
 <script src="media.js"></script>
+<script src="soundtouch.js"></script>
 <script src="app.js"></script>
 <script src="advimport.js"></script>
 </body>

@@ -26,7 +26,7 @@ button{cursor:pointer}
 .head.empty .num{color:var(--dim)}
 #right{flex:1;position:relative;min-width:0}
 #cv{position:absolute;inset:0;width:100%;height:100%;touch-action:none;display:block}
-#bar{height:56px;flex:none;display:flex;gap:4px;padding:5px 8px;border-top:1px solid var(--line);background:var(--panel)}
+#bar{position:relative;height:56px;flex:none;display:flex;gap:4px;padding:5px 8px;border-top:1px solid var(--line);background:var(--panel)}
 #bar button{flex:1;border-radius:10px;border:1px solid var(--line);background:var(--btn);display:grid;place-items:center;padding:0}
 #bar svg{width:22px;height:22px;fill:currentColor}
 #bar svg.line{fill:none;stroke:currentColor;stroke-width:1.6}
@@ -129,3 +129,5 @@ input:focus,select:focus{outline:2px solid var(--play);outline-offset:1px}
 .thead .chip{max-width:72px;overflow:hidden;text-overflow:ellipsis;flex:0 1 auto}
 .thead .tn{flex:1 1 auto}
 .tagrow span:nth-child(2){overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+#meter{position:absolute;left:0;right:0;top:-1px;height:3px;background:#2a2030;pointer-events:none}
+#meterFill{height:100%;width:0;background:#9be39b}

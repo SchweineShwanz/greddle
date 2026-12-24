@@ -1,6 +1,6 @@
 // Greddle - arrangement screen, transport, projects, tags, quick import.
 'use strict';
-const VERSION = 'v0.2.1';
+const VERSION = 'v0.2.2';
 const $ = id => document.getElementById(id);
 const COLORS = ['#7fd4e0', '#c3adff', '#ffad73', '#9be39b', '#ff8a80', '#f2c94c', '#f28ad0', '#a0b4ff'];
 const DEFAULT_COLOR = '#b8aec0';
@@ -88,7 +88,7 @@ const App = (() => {
     const prev = P; P = p;
     const rate = Engine.rate(), beat = 60 / 96;
     const mk = (beats, fn) => { const len = Math.round(beats * beat * rate), b = Engine.createBuffer(1, len), d = b.getChannelData(0); fn(d, rate, beat, len); return b; };
-    const hit = (d, len, s, fn, dur, rate) => { for (let i = 0; i < dur * rate && s + i < len; i++) d[s + i] += fn(i / rate); };
+    const hit = (d, len, s, fn, dur, rate) => { const n = Math.floor(dur * rate), f = Math.floor(rate * 0.01); for (let i = 0; i < n && s + i < len; i++) d[s + i] += fn(i / rate) * Math.min(1, (n - i) / f); };
     const drums = mk(8, (d, r, bt, len) => {
       for (let b = 0; b < 8; b++) {
         const s = Math.round(b * bt * r);
@@ -166,7 +166,7 @@ const App = (() => {
     if (!pass) return T.pos;
     return Math.max(pass.from, Math.min(pass.end, bAt(pass, heard)));
   }
-  function passEnd(from) { return P.loop.on ? P.loop.end : Math.max(songEnd(), from + 0.001); }
+  function passEnd(from) { return P.loop.on ? P.loop.end : Infinity; } // without loop: keeps playing until Stop
   function addPass(from, time) { T.passes.push({ from, end: passEnd(from), time, sched: from, done: new Set() }); if (T.passes.length > 4) T.passes.shift(); }
 
   // the pieces of audio needed for beats a..b of one pass
@@ -198,12 +198,15 @@ const App = (() => {
       const buf = Engine.cached(p.f, p.i);
       if (!buf) { Engine.load(p.f, p.i); continue; }
       pass.done.add(key);
-      const fadeIn = p.first && (p.clipStart || Math.abs(p.beat - pass.from) < 1e-9);
-      const fadeOut = p.last && (p.clipEnd || Math.abs(p.beat + p.n / s - pass.end) < 1e-6);
+      const EDGE = 0.003, JOIN = Engine.XF() / buf.sampleRate;
+      // clip edges get a tiny fade; where one stored piece meets the next, they overlap and crossfade
+      let fadeIn = p.first ? ((p.clipStart || Math.abs(p.beat - pass.from) < 1e-9) ? EDGE : 0) : JOIN;
+      let fadeOut = p.last ? ((p.clipEnd || Math.abs(p.beat + p.n / s - pass.end) < 1e-6) ? EDGE : 0) : 0;
       let when = tAt(pass, p.beat), off = p.within, dur = Math.min(p.n, buf.duration - p.within);
+      if (!p.last && buf.extra) { dur = Math.min(p.n + buf.extra, buf.duration - p.within); fadeOut = buf.extra; }
       const late = Engine.now() - when;
-      if (late > 0) { when += late; off += late; dur -= late; }
-      if (dur > 0.002) track(Engine.playSlice(buf, p.t.id, when, off, dur, fadeIn && late <= 0, fadeOut));
+      if (late > 0) { when += late; off += late; dur -= late; fadeIn = 0; }
+      if (dur > 0.002) track(Engine.playSlice(buf, p.t.id, when, off, dur, fadeIn, fadeOut));
     }
     for (let k = Math.ceil(a - 1e-9); k < b; k++) track(Engine.click(tAt(pass, k), k % P.bpb === 0));
     return b;
@@ -224,13 +227,11 @@ const App = (() => {
       const a = Math.max(p.from, bAt(p, now)), b = Math.min(p.end, bAt(p, now + 10));
       if (b > a) for (const q of pieces(a, b)) if (!Engine.cached(q.f, q.i)) Engine.load(q.f, q.i);
     }
-    if (!P.loop.on && now - Engine.outLatency() > tAt(last, last.end) + 0.15) stop();
   }
   async function play() {
     await Engine.resume();
     let from = T.paused ? T.pos : startPoint();
     if (P.loop.on && (from < P.loop.start || from >= P.loop.end)) from = P.loop.start;
-    if (!P.loop.on && from >= songEnd()) from = P.songStart;
     // load the first few seconds before starting
     const end = Math.min(passEnd(from), from + 4 / spb());
     await Promise.all(pieces(from, end).map(q => Engine.load(q.f, q.i)));
@@ -264,8 +265,19 @@ const App = (() => {
   let rafOn = false;
   function loop() {
     if (rafOn) return; rafOn = true;
-    const step = () => { if (!T.playing) { rafOn = false; draw(); return; } follow(); draw(); requestAnimationFrame(step); };
+    const step = () => { if (!T.playing) { rafOn = false; draw(); meterDraw(true); return; } follow(); draw(); meterDraw(); requestAnimationFrame(step); };
     requestAnimationFrame(step);
+  }
+  // one meter: the whole song's level; red when the safety limiter is catching peaks
+  let hold = 0;
+  function meterDraw(off) {
+    const fill = $('meterFill'); if (!fill) return;
+    if (off) { fill.style.width = '0%'; return; }
+    const { peak, reduction } = Engine.level();
+    const db = peak > 0 ? 20 * Math.log10(peak) : -60;
+    fill.style.width = Math.max(0, Math.min(100, (db + 48) / 48 * 100)) + '%';
+    if (peak >= 0.89) hold = performance.now() + 1500; // the limiter only works above -1 dB
+    fill.style.background = performance.now() < hold ? '#ff5a4e' : db > -6 ? '#ffcf5a' : '#9be39b';
   }
   let touching = false;
   function follow() {
@@ -393,7 +405,9 @@ const App = (() => {
 
   // ---------- popups ----------
   const pop = $('pop');
-  function closePop() { pop.classList.add('hidden'); pop.innerHTML = ''; }
+  let popOwner = null;
+  function closePop() { pop.classList.add('hidden'); pop.innerHTML = ''; popOwner = null; }
+  const popOpenFor = k => !pop.classList.contains('hidden') && popOwner === k;
   function showPop(x, y, w) {
     pop.style.width = w ? w + 'px' : ''; pop.style.left = x + 'px'; pop.style.top = '0px';
     pop.classList.remove('hidden');
@@ -414,7 +428,8 @@ const App = (() => {
   const dbFmt = v => v <= 0.001 ? '−∞' : (20 * Math.log10(v) >= 0 ? '' : '') + (20 * Math.log10(v)).toFixed(1) + ' dB';
   const panFmt = v => Math.abs(v) < 0.025 ? 'C' : (v < 0 ? 'L' : 'R') + Math.round(Math.abs(v) * 100);
   function openTrackPop(t, row) {
-    closePop();
+    if (popOpenFor('track:' + t.id)) { closePop(); return; }
+    closePop(); popOwner = 'track:' + t.id;
     const tag = tagOf(t);
     const head = el('div', { class: 'thead' },
       el('span', { class: 'tn', style: `color:${colorOf(t)}`, text: `${label(t)} · ${t.name}` }),
@@ -517,7 +532,8 @@ const App = (() => {
     showPop(r.left + x - 100, r.top + 44, 210);
   }
   function zoomMenu() {
-    closePop();
+    if (popOpenFor('zoom')) { closePop(); return; }
+    closePop(); popOwner = 'zoom';
     const zb = (txt, f) => { const e = el('button', { class: 'c', style: 'flex:1;font-size:18px', text: txt }); e.onclick = f; return e; };
     const fitB = (txt, f, ok) => { const e = el('button', { text: txt }); if (!ok) e.disabled = true; e.onclick = () => { closePop(); f(); }; return e; };
     pop.append(
@@ -533,7 +549,7 @@ const App = (() => {
       fitB('Fit loop', () => fit(P.loop.start, P.loop.end), true),
       fitB('Fit clip', () => fit(selClip.clip.start, selClip.clip.start + selClip.clip.len), !!selClip));
     const r = $('zoomBtn').getBoundingClientRect();
-    showPop(r.left, r.bottom + 4, 230);
+    showPop(r.right + 6, r.top, 230);
   }
 
   // ---------- canvas gestures ----------
@@ -754,7 +770,7 @@ const App = (() => {
       const ids = new Set(); p.tracks.forEach(t => t.clips.forEach(c => ids.add(c.file)));
       const list = []; for (const id of ids) { const f = await DB.getFile(id); if (f) list.push(f); }
       const blob = await Media.exportBackup(p, list);
-      const a = el('a', { href: URL.createObjectURL(blob), download: p.name.replace(/[^\w \-]+/g, '').trim() + '.greddle' });
+      const a = el('a', { href: URL.createObjectURL(blob), download: p.name.replace(/[^\w \-]+/g, '').trim() + ' ' + new Date().toISOString().slice(0, 16).replace('T', ' ').replace(':', '') + '.greddle' });
       document.body.append(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 8000);
     } catch (e) { toast('Backup failed: ' + e.message); }
     busy(false);
@@ -805,7 +821,7 @@ const App = (() => {
     if (['INPUT', 'SELECT', 'TEXTAREA'].includes(e.target.tagName)) return;
     if (e.code === 'Space') { e.preventDefault(); T.playing ? pause() : play(); }
   });
-  document.addEventListener('pointerdown', e => { if (!pop.contains(e.target) && e.target !== $('zoomBtn') && !e.target.closest('.dd') && !e.target.closest('#pList')) closePop(); }, true);
+  document.addEventListener('pointerdown', e => { if (!pop.contains(e.target) && !e.target.closest('#zoomBtn') && !e.target.closest('.dd') && !e.target.closest('#pList')) closePop(); }, true);
   // redraw after coming back from the file picker or another app (fixes the leftover image)
   const refresh = () => { if (P) { resize(); } };
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { wake(); setTimeout(refresh, 50); } });

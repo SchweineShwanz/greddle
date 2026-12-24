@@ -18,7 +18,7 @@ const AdvImport = (() => {
   const speed = () => P().bpm / origBpm();
   function reset() {
     const dur = S.buf.duration, spb = 60 / P().bpm;
-    Object.assign(S, { a: 0, b: dur, N: Math.max(1, Math.round(dur / spb)), chan: S.buf.numberOfChannels > 1 ? 'Stereo' : 'Mono', preview: false, view: { t0: -dur * 0.04, span: dur * 1.12 } });
+    Object.assign(S, { a: 0, b: dur, N: Math.max(1, Math.round(dur / spb)), chan: S.buf.numberOfChannels > 1 ? 'Stereo' : 'Mono', preview: false, mode: 'Varispeed', semis: 0, prev: null, view: { t0: -dur * 0.04, span: dur * 1.12 } });
     S.unit = S.N % P().bpb === 0 ? 'bars' : 'beats';
   }
 
@@ -57,6 +57,7 @@ const AdvImport = (() => {
     const stopR = () => { clearTimeout(t1); clearInterval(t2); };
     b.addEventListener('pointerdown', e => { e.preventDefault(); fn(); t1 = setTimeout(() => { t2 = setInterval(fn, 60); }, 400); });
     ['pointerup', 'pointerleave', 'pointercancel'].forEach(ev => b.addEventListener(ev, stopR));
+    window.addEventListener('pointerup', stopR);
     return b;
   }
   function build() {
@@ -67,7 +68,8 @@ const AdvImport = (() => {
     rst.onclick = () => App.confirmDialog('Reset this import?', 'Selection, length, original tempo and channel choice go back to how they were when you opened the file.', 'Reset', () => { stopPlay(); reset(); refresh(); });
     const atM = el('button', { class: 'c danger', text: 'Import at marker' }); atM.onclick = () => doImport('marker');
     const atS = el('button', { class: 'c', text: 'Import at start' }); atS.onclick = () => doImport('start');
-    top.append(back, el('h1', { text: `Import · ${S.name} · ${(S.buf.sampleRate / 1000).toFixed(1).replace('.0', '')} kHz` }), rst, atM, atS);
+    const trim = el('button', { class: 'c', text: 'Trim ▾' }); trim.onclick = () => miniMenu(trim, [['Trim silence at start', () => trimSilence(true, false)], ['Trim silence at end', () => trimSilence(false, true)], ['Trim both', () => trimSilence(true, true)]]);
+    top.append(back, el('h1', { text: `Import · ${S.name} · ${(S.buf.sampleRate / 1000).toFixed(1).replace('.0', '')} kHz` }), trim, rst, atM, atS);
     const area = el('div', { class: 'icv' }); cv = el('canvas'); area.append(cv); g = cv.getContext('2d');
     // row 1: selection
     const r1 = el('div', { class: 'irow' });
@@ -76,10 +78,12 @@ const AdvImport = (() => {
     S.lenBtn = el('button', { class: 'ib' }); S.lenBtn.onclick = lengthDialog;
     S.bpmIn = el('input', { type: 'number', class: 'bpm', step: '0.1', inputmode: 'decimal', 'aria-label': 'Original tempo in BPM' });
     S.bpmIn.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); S.bpmIn.blur(); } });
+    S.bpmIn.addEventListener('focus', () => setTimeout(() => S.bpmIn.select(), 0));
     S.bpmIn.onchange = () => { const v = +S.bpmIn.value; if (v >= 20 && v <= 400) { S.b = S.a + S.N * 60 / v; changed(); } else refresh(); };
     const nud = d => () => { S.a += d; S.b += d; changed(); };
     const nudE = d => () => { if (S.b + d > S.a + 0.02) { S.b += d; changed(); } };
     r1.append(S.playBtn, S.metBtn, S.lenBtn, el('span', { class: 'lab', text: 'Original' }), S.bpmIn, el('span', { class: 'lab', text: 'BPM' }), el('span', { style: 'flex:1' }),
+      (() => { const b = el('button', { class: 'ib', text: 'Align ▾' }); b.onclick = () => miniMenu(b, [['Align start to the first sound', alignStart], ['Align end to the last sound', alignEnd]]); return b; })(),
       el('span', { class: 'lab', text: 'Start' }), repeatBtn('◀', 'Start earlier', nud(-0.003)), repeatBtn('▶', 'Start later', nud(0.003)),
       el('span', { class: 'lab', text: 'End' }), repeatBtn('◀', 'End earlier', nudE(-0.003)), repeatBtn('▶', 'End later', nudE(0.003)));
     // row 2: warp
@@ -97,35 +101,97 @@ const AdvImport = (() => {
     const per = S.unit === 'bars' ? P().bpb : 1;
     S.lenBtn.textContent = `Length ${S.unit === 'bars' ? S.N / P().bpb : S.N} ${S.unit === 'bars' ? (S.N / P().bpb === 1 ? 'bar' : 'bars') : (S.N === 1 ? 'beat' : 'beats')} ▾`;
     if (document.activeElement !== S.bpmIn) S.bpmIn.value = origBpm().toFixed(1);
-    S.warpSeg.innerHTML = ''; S.warpSeg.append(seg(['Varispeed', 'Stretch'], 'Varispeed', 'w', o => { if (o === 'Stretch') App.toast('Stretch and free pitch come in v0.2.1'); }));
+    S.warpSeg.innerHTML = ''; S.warpSeg.append(seg(['Varispeed', 'Stretch'], S.mode, 'w', o => { if (o !== S.mode) { S.mode = o; S.prev = null; changed(); } }));
     const sp = speed(), st = 12 * Math.log2(sp);
-    S.pitch.innerHTML = `<span style="font-size:12px">Pitch</span><svg width="14" height="14" viewBox="0 0 16 16"><path d="M6.5 9.5l3-3M5 11a2.5 2.5 0 0 1 0-3.5L6.5 6M11 5a2.5 2.5 0 0 1 0 3.5L9.5 10" fill="none" stroke="currentColor" stroke-width="1.5"/></svg><b>${st >= 0 ? '+' : '−'}${Math.abs(st).toFixed(1)} st</b>`;
+    if (S.mode === 'Stretch' && S.pitchBuilt === 'Stretch') { S.pitchVal.textContent = fmtPitch(S.semis); }
+    else { S.pitch.innerHTML = ''; S.pitchBuilt = S.mode; }
+    if (S.mode === 'Varispeed') {
+      S.pitch.innerHTML = `<span style="font-size:12px">Pitch</span><svg width="14" height="14" viewBox="0 0 16 16"><path d="M6.5 9.5l3-3M5 11a2.5 2.5 0 0 1 0-3.5L6.5 6M11 5a2.5 2.5 0 0 1 0 3.5L9.5 10" fill="none" stroke="currentColor" stroke-width="1.5"/></svg><b>${st >= 0 ? '+' : '−'}${Math.abs(st).toFixed(1)} st</b>`;
+    } else if (!S.pitch.childElementCount) {
+      const v = el('button', { class: 'ib', style: 'border-color:#c3adff;font-weight:700', text: fmtPitch(S.semis) }); v.onclick = pitchDialog; S.pitchVal = v;
+      S.pitch.append(el('span', { style: 'font-size:12px;color:#ab9fb2', text: 'Pitch' }), repeatBtn('−', 'Pitch down a semitone', () => { S.semis = Math.max(-24, Math.round(S.semis) - 1); S.prev = null; changed(); }), v, repeatBtn('+', 'Pitch up a semitone', () => { S.semis = Math.min(24, Math.round(S.semis) + 1); S.prev = null; changed(); }));
+    }
     S.prevBtn.classList.toggle('on2', S.preview); S.prevBtn.textContent = S.preview ? 'Preview on' : 'Preview';
     const pct = (sp - 1) * 100;
-    S.info.textContent = Math.abs(pct) < 0.05 ? `same tempo as the project (${P().bpm} BPM)` : `${pct > 0 ? '+' : '−'}${Math.abs(pct).toFixed(1)}% → ${P().bpm} BPM`;
+    S.info.textContent = S.rendering ? 'Rendering preview…' : Math.abs(pct) < 0.05 ? `same tempo as the project (${P().bpm} BPM)` : `${pct > 0 ? '+' : '−'}${Math.abs(pct).toFixed(1)}% → ${P().bpm} BPM`;
     const chans = S.buf.numberOfChannels > 1 ? ['Stereo', 'Mono', 'L', 'R'] : ['Mono'];
     S.chanSeg.innerHTML = ''; S.chanSeg.append(seg(chans, S.chan, '', o => { S.chan = o; refresh(); if (S.player) startPlay(); }));
     S.metBtn.classList.toggle('on2', S.click);
     draw();
   }
   let restartT = 0;
-  function changed() { refresh(); if (S.player) { clearTimeout(restartT); restartT = setTimeout(startPlay, 150); } }
+  function changed() { S.prev = null; refresh(); if (S.player) { clearTimeout(restartT); restartT = setTimeout(startPlay, S.mode === 'Stretch' && S.preview ? 500 : 150); } }
   function lengthDialog() {
     App.dialog((d, closeD) => {
-      let unit = S.unit, num = unit === 'bars' ? S.N / P().bpb : S.N;
-      const val = el('span', { style: 'min-width:60px;text-align:center;font-size:20px;font-weight:700' });
-      const paint = () => { val.textContent = String(num); };
-      const step = dlt => { num = Math.max(unit === 'bars' ? 0.25 : 1, Math.round((num + dlt) * 4) / 4); if (unit === 'beats') num = Math.max(1, Math.round(num)); paint(); };
+      let unit = S.unit, num = unit === 'bars' ? Math.max(1, Math.round(S.N / P().bpb)) : S.N;
+      const val = el('input', { type: 'number', inputmode: 'numeric', min: '1', step: '1', style: 'width:90px;text-align:center;font-size:20px;font-weight:700' });
+      val.addEventListener('focus', () => setTimeout(() => val.select(), 0));
+      val.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); val.blur(); } });
+      val.oninput = () => { const v = Math.round(+val.value); if (v >= 1) num = v; };
+      const paint = () => { val.value = String(num); };
+      const step = dlt => { num = Math.max(1, Math.round(num) + dlt); paint(); };
       const mk = (t, f) => { const b = el('button', { class: 'c', style: 'width:52px;font-size:18px', text: t }); b.onclick = f; return b; };
       const segU = el('div', { class: 'btnrow' });
-      const paintU = () => { segU.innerHTML = ''; ['bars', 'beats'].forEach(u => { const b = el('button', { class: u === unit ? 'primary' : '', text: u }); b.onclick = () => { if (u !== unit) { num = u === 'beats' ? Math.round(num * P().bpb) : Math.max(0.25, Math.round(num / P().bpb * 4) / 4); unit = u; } paintU(); paint(); }; segU.append(b); }); };
+      const paintU = () => { segU.innerHTML = ''; ['bars', 'beats'].forEach(u => { const b = el('button', { class: u === unit ? 'primary' : '', text: u }); b.onclick = () => { if (u !== unit) { num = u === 'beats' ? num * P().bpb : Math.max(1, Math.round(num / P().bpb)); unit = u; } paintU(); paint(); }; segU.append(b); }); };
       paint(); paintU();
       const ok = el('button', { class: 'primary', text: 'Set length' });
-      ok.onclick = () => { const N = Math.max(1, Math.round(unit === 'bars' ? num * P().bpb : num)); S.N = N; S.unit = unit === 'bars' && N % P().bpb === 0 ? 'bars' : 'beats'; closeD(); changed(); };
+      ok.onclick = () => { const N = Math.max(1, Math.round(unit === 'bars' ? num * P().bpb : num)); S.N = N; S.unit = unit; closeD(); changed(); };
       const c = el('button', { text: 'Cancel' }); c.onclick = closeD;
       d.append(el('h3', { text: 'The selection is…' }), el('div', { style: 'display:flex;align-items:center;gap:10px;justify-content:center' }, mk('−', () => step(-1)), val, mk('+', () => step(1))), segU,
         el('p', { class: 'note', text: 'The original tempo follows from this and the selection’s length.' }), el('div', { class: 'btnrow' }, c, ok));
     });
+  }
+  const fmtPitch = v => { const st = Math.trunc(v), ct = Math.round((v - st) * 100); return `${v < 0 ? '−' : '+'}${Math.abs(st)} st ${Math.abs(ct)} ct`; };
+  function pitchDialog() {
+    App.dialog((d, closeD) => {
+      let st = Math.trunc(S.semis), ct = Math.round((S.semis - st) * 100);
+      const box = (label, get, set, min, max) => {
+        const inp = el('input', { type: 'number', inputmode: 'numeric', style: 'width:80px;text-align:center;font-size:18px;font-weight:700' });
+        const paint = () => { inp.value = String(get()); };
+        inp.addEventListener('focus', () => setTimeout(() => inp.select(), 0));
+        inp.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); inp.blur(); } });
+        inp.onchange = () => { set(Math.max(min, Math.min(max, Math.round(+inp.value || 0)))); paint(); };
+        const r = (t, dl) => { const b = repeatBtn(t, label + (dl > 0 ? ' up' : ' down'), () => { set(Math.max(min, Math.min(max, get() + dl))); paint(); }); b.style.width = '48px'; return b; };
+        paint();
+        return el('div', { style: 'display:flex;align-items:center;gap:8px' }, el('span', { style: 'width:90px', text: label }), r('−', -1), inp, r('+', 1));
+      };
+      const ok = el('button', { class: 'primary', text: 'Set pitch' });
+      ok.onclick = () => { S.semis = st + ct / 100; closeD(); changed(); };
+      const z = el('button', { text: 'Reset to 0' }); z.onclick = () => { S.semis = 0; closeD(); changed(); };
+      const c = el('button', { text: 'Cancel' }); c.onclick = closeD;
+      d.append(el('h3', { text: 'Pitch (Stretch keeps the length)' }), box('Semitones', () => st, v => { st = v; }, -24, 24), box('Cents', () => ct, v => { ct = v; }, -99, 99), el('div', { class: 'btnrow' }, c, z, ok));
+    });
+  }
+  function miniMenu(anchor, items) {
+    App.dialog((d, closeD) => {
+      items.forEach(([t, f]) => { const b = el('button', { text: t }); b.onclick = () => { closeD(); f(); }; d.append(b); });
+      const c = el('button', { text: 'Cancel' }); c.onclick = closeD; d.append(c);
+    });
+  }
+  // first and last moment with sound (above about -40 dB)
+  function soundBounds() {
+    const thr = 0.01, pk = S.peaks;
+    let i0 = 0; while (i0 < pk.mn.length && Math.max(pk.mx[i0], -pk.mn[i0]) < thr) i0++;
+    let i1 = pk.mn.length - 1; while (i1 > i0 && Math.max(pk.mx[i1], -pk.mn[i1]) < thr) i1--;
+    if (i0 >= pk.mn.length) return null;
+    const rate = S.buf.sampleRate, chs = []; for (let c = 0; c < Math.min(2, S.buf.numberOfChannels); c++) chs.push(S.buf.getChannelData(c));
+    let s0 = i0 * pk.step; while (s0 < S.buf.length && !chs.some(d => Math.abs(d[s0]) >= thr)) s0++;
+    let s1 = Math.min(S.buf.length - 1, (i1 + 1) * pk.step); while (s1 > s0 && !chs.some(d => Math.abs(d[s1]) >= thr)) s1--;
+    return { t0: s0 / rate, t1: (s1 + 1) / rate };
+  }
+  function alignStart() { const b = soundBounds(); if (!b) { App.toast('No sound found'); return; } const len = S.b - S.a; S.a = b.t0; S.b = b.t0 + len; changed(); }
+  function alignEnd() { const b = soundBounds(); if (!b) { App.toast('No sound found'); return; } if (b.t1 <= S.a + 0.02) { App.toast('The last sound is before the start marker'); return; } S.b = b.t1; changed(); }
+  // cut silence off the clip itself; the markers stay on the same sound
+  function trimSilence(start, end) {
+    const b = soundBounds(); if (!b) { App.toast('No sound found'); return; }
+    const rate = S.buf.sampleRate, from = start ? Math.max(0, Math.floor(b.t0 * rate) - Math.round(rate * 0.005)) : 0;
+    const to = end ? Math.min(S.buf.length, Math.ceil(b.t1 * rate) + Math.round(rate * 0.005)) : S.buf.length;
+    if (to - from >= S.buf.length) { App.toast('There is no silence to trim'); return; }
+    const nb = Engine.createBuffer(S.buf.numberOfChannels, to - from);
+    for (let c = 0; c < S.buf.numberOfChannels; c++) nb.getChannelData(c).set(S.buf.getChannelData(c).subarray(from, to));
+    const shift = from / rate;
+    S.buf = nb; S.peaks = makePeaks(nb); S.a -= shift; S.b -= shift; S.view.t0 -= shift;
+    App.toast('Silence trimmed'); changed();
   }
 
   // ---------- drawing ----------
@@ -181,8 +247,8 @@ const AdvImport = (() => {
     g.setLineDash([]); g.textAlign = 'start';
     // markers and move handle
     g.fillStyle = '#f2edf4';
-    rr(xa - 6, RH + 6, 12, H - RH - 12, 5); g.fill();
-    rr(xb - 6, RH + 6, 12, H - RH - 12, 5); g.fill();
+    g.fillRect(Math.round(xa) - 1, RH, 2, H - RH); g.fillRect(Math.round(xb) - 1, RH, 2, H - RH);
+    rr(xa - 1, H - 22, 14, 16, 3); g.fill(); rr(xb - 13, H - 22, 14, 16, 3); g.fill();
     const hx = (xa + xb) / 2;
     rr(hx - 44, RH + 4, 88, 26, 13); g.fill();
     g.fillStyle = '#17111a'; g.font = '700 12px system-ui, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
@@ -262,7 +328,18 @@ const AdvImport = (() => {
     if (!S) return;
     stopPlay(true);
     await Engine.resume();
-    const ctx = Engine.context(), buf = selectionBuffer(), rate = S.preview ? speed() : 1;
+    const ctx = Engine.context();
+    let buf = selectionBuffer(), rate = S.preview ? speed() : 1;
+    if (S.preview && S.mode === 'Stretch') {
+      if (!S.prev) {
+        S.rendering = true; refresh();
+        const outFrames = Math.round(buf.length / speed());
+        try { S.prev = await Engine.renderStretch(buf, speed(), S.semis, outFrames); } catch (e) { App.toast('Preview failed: ' + e.message); }
+        S.rendering = false; refresh();
+        if (!S || !S.prev) return;
+      }
+      buf = S.prev; rate = 1;
+    }
     const out = ctx.createGain(); out.connect(ctx.destination);
     const clickGain = ctx.createGain(); clickGain.gain.value = S.click ? 0.7 : 0; clickGain.connect(out);
     const s1 = ctx.createBufferSource(); s1.buffer = buf; s1.loop = true; s1.playbackRate.value = rate; s1.connect(out);
@@ -294,7 +371,8 @@ const AdvImport = (() => {
       if (Math.abs(speed() - 1) < 1e-4) {
         result = Engine.createBuffer(sel.numberOfChannels, outFrames);
         for (let c = 0; c < sel.numberOfChannels; c++) result.getChannelData(c).set(sel.getChannelData(c).subarray(0, Math.min(sel.length, outFrames)));
-      } else result = await Engine.renderVarispeed(sel, speed(), outFrames);
+      } else if (S.mode === 'Varispeed') result = await Engine.renderVarispeed(sel, speed(), outFrames);
+      if (S.mode === 'Stretch' && (Math.abs(speed() - 1) >= 1e-4 || S.semis)) result = await Engine.renderStretch(sel, speed(), S.semis, outFrames, p => { $('busyText').textContent = `Stretching… ${Math.round(p * 100)}%`; });
       $('busyText').textContent = 'Saving…';
       await Media.fromAudioBuffer(S.buf, S.name + ' (original)', 'original');
       const f = await Media.fromAudioBuffer(result, S.name, 'import');
