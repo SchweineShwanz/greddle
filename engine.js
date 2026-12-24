@@ -83,7 +83,7 @@ const Engine = (() => {
       src.connect(g); out = g;
     }
     out.connect(trackNode(trackId).gain);
-    src.start(Math.max(when, ctx.currentTime), offset, duration);
+    src.start(when, offset, duration);
     return src;
   }
   function click(when, accent, bus) {

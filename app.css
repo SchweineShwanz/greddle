@@ -125,3 +125,7 @@ input:focus,select:focus{outline:2px solid var(--play);outline-offset:1px}
 #imp .pitch{display:flex;align-items:center;gap:6px;color:#8a7e91}
 #imp .pitch b{border:1px dashed #4a3d52;border-radius:9px;padding:8px 10px}
 #imp .info{font-size:12px;color:var(--dim);flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* long tag names stay short in menus; the track name gets the room */
+.thead .chip{max-width:72px;overflow:hidden;text-overflow:ellipsis;flex:0 1 auto}
+.thead .tn{flex:1 1 auto}
+.tagrow span:nth-child(2){overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}

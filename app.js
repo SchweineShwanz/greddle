@@ -1,6 +1,6 @@
 // Greddle - arrangement screen, transport, projects, tags, quick import.
 'use strict';
-const VERSION = 'v0.2';
+const VERSION = 'v0.2.1';
 const $ = id => document.getElementById(id);
 const COLORS = ['#7fd4e0', '#c3adff', '#ffad73', '#9be39b', '#ff8a80', '#f2c94c', '#f28ad0', '#a0b4ff'];
 const DEFAULT_COLOR = '#b8aec0';
@@ -167,7 +167,7 @@ const App = (() => {
     return Math.max(pass.from, Math.min(pass.end, bAt(pass, heard)));
   }
   function passEnd(from) { return P.loop.on ? P.loop.end : Math.max(songEnd(), from + 0.001); }
-  function addPass(from, time) { T.passes.push({ from, end: passEnd(from), time, sched: from }); if (T.passes.length > 4) T.passes.shift(); }
+  function addPass(from, time) { T.passes.push({ from, end: passEnd(from), time, sched: from, done: new Set() }); if (T.passes.length > 4) T.passes.shift(); }
 
   // the pieces of audio needed for beats a..b of one pass
   function pieces(a, b) {
@@ -189,23 +189,24 @@ const App = (() => {
     }
     return out;
   }
+  // Each piece of audio is scheduled once, whole (up to 10 s or the clip end), so joins are rare.
   function scheduleRange(pass, a, b) {
-    let list = pieces(a, b);
-    let limit = b;
-    for (const p of list) if (!Engine.cached(p.f, p.i)) { Engine.load(p.f, p.i); limit = Math.min(limit, p.beat); }
-    if (limit <= a) return a;
     const s = spb();
-    for (const p of list) {
-      if (p.beat >= limit) continue;
-      const buf = Engine.cached(p.f, p.i); if (!buf) continue;
-      let n = Math.min(p.n, (limit - p.beat) * s);
-      const cut = n < p.n - 1e-6;
-      const fadeIn = p.first && (p.clipStart || p.beat === pass.from);
-      const fadeOut = !cut && p.last && (p.clipEnd || Math.abs(p.beat + n / s - pass.end) < 1e-6);
-      track(Engine.playSlice(buf, p.t.id, tAt(pass, p.beat), p.within, Math.min(n, buf.duration - p.within), fadeIn, fadeOut));
+    for (const p of pieces(pass.from, pass.end)) {
+      const key = p.c.id + ':' + p.i + ':' + p.t.id;
+      if (pass.done.has(key) || p.beat >= b) continue;
+      const buf = Engine.cached(p.f, p.i);
+      if (!buf) { Engine.load(p.f, p.i); continue; }
+      pass.done.add(key);
+      const fadeIn = p.first && (p.clipStart || Math.abs(p.beat - pass.from) < 1e-9);
+      const fadeOut = p.last && (p.clipEnd || Math.abs(p.beat + p.n / s - pass.end) < 1e-6);
+      let when = tAt(pass, p.beat), off = p.within, dur = Math.min(p.n, buf.duration - p.within);
+      const late = Engine.now() - when;
+      if (late > 0) { when += late; off += late; dur -= late; }
+      if (dur > 0.002) track(Engine.playSlice(buf, p.t.id, when, off, dur, fadeIn && late <= 0, fadeOut));
     }
-    for (let k = Math.ceil(a - 1e-9); k < limit; k++) track(Engine.click(tAt(pass, k), k % P.bpb === 0));
-    return limit;
+    for (let k = Math.ceil(a - 1e-9); k < b; k++) track(Engine.click(tAt(pass, k), k % P.bpb === 0));
+    return b;
   }
   function track(src) { if (!src) return; T.sources.push(src); src.onended = () => { const i = T.sources.indexOf(src); if (i >= 0) T.sources.splice(i, 1); }; }
   function tick() {
