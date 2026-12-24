@@ -3,7 +3,7 @@
   "short_name": "Greddle",
   "start_url": "./",
   "scope": "./",
-  "display": "standalone",
+  "display": "fullscreen",
   "orientation": "landscape",
   "background_color": "#17111a",
   "theme_color": "#17111a",

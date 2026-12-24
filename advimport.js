@@ -1,0 +1,309 @@
+// Greddle advanced import: fit a selection of the original onto bars, then Warp (Varispeed) on import.
+'use strict';
+const AdvImport = (() => {
+  const $ = id => document.getElementById(id);
+  const el = (...a) => App.el(...a);
+  let S = null, cv = null, g = null, W = 0, H = 0, dpr = 1;
+  const RH = 36;
+  const ICON = {
+    loop: '<svg viewBox="0 0 20 18"><path d="M4 3l9 6-9 6z"/><path d="M15 5a5 5 0 0 1 0 8" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>',
+    stop: '<svg viewBox="0 0 18 18"><rect x="4" y="4" width="10" height="10" rx="1.5"/></svg>',
+    met: '<svg viewBox="0 0 18 18" class="line"><path d="M6 16h6L10 3H8zM9 11l5-6"/></svg>',
+  };
+
+  // ---------- state ----------
+  const P = () => App.P;
+  const beatsN = () => S.N;
+  const origBpm = () => S.N * 60 / (S.b - S.a);
+  const speed = () => P().bpm / origBpm();
+  function reset() {
+    const dur = S.buf.duration, spb = 60 / P().bpm;
+    Object.assign(S, { a: 0, b: dur, N: Math.max(1, Math.round(dur / spb)), chan: S.buf.numberOfChannels > 1 ? 'Stereo' : 'Mono', preview: false, view: { t0: -dur * 0.04, span: dur * 1.12 } });
+    S.unit = S.N % P().bpb === 0 ? 'bars' : 'beats';
+  }
+
+  async function open(file) {
+    App.busy(true, 'Reading ' + file.name + '…');
+    let buf;
+    try { await Engine.resume(); buf = await Engine.decode(await file.arrayBuffer()); }
+    catch (e) { App.busy(false); App.toast('Could not read ' + file.name + ': ' + e.message); return; }
+    App.busy(false);
+    S = { file, buf, name: file.name.replace(/\.[^.]+$/, ''), click: false, player: null };
+    S.peaks = makePeaks(buf);
+    reset();
+    build();
+    $('imp').classList.remove('hidden');
+    requestAnimationFrame(() => { resize(); });
+  }
+  function close() { stopPlay(); $('imp').classList.add('hidden'); $('imp').innerHTML = ''; S = null; }
+
+  function makePeaks(buf) {
+    const step = 256, n = Math.ceil(buf.length / step), mn = new Float32Array(n), mx = new Float32Array(n);
+    const chs = []; for (let c = 0; c < Math.min(2, buf.numberOfChannels); c++) chs.push(buf.getChannelData(c));
+    for (let i = 0; i < n; i++) { let lo = 0, hi = 0; for (const d of chs) for (let j = i * step, e = Math.min(d.length, j + step); j < e; j += 2) { const v = d[j]; if (v < lo) lo = v; if (v > hi) hi = v; } mn[i] = lo; mx[i] = hi; }
+    return { mn, mx, step };
+  }
+
+  // ---------- screen ----------
+  function btn(html, cls, label, on) { const b = el('button', { class: 'ib ' + (cls || ''), html }); if (label) b.setAttribute('aria-label', label); if (on) b.onclick = on; return b; }
+  function seg(opts, cur, cls, on) {
+    const s = el('div', { class: 'seg ' + (cls || '') });
+    opts.forEach(o => { const b = el('button', { class: o === cur ? 'on' : '', text: o }); b.onclick = () => on(o); s.append(b); });
+    return s;
+  }
+  function repeatBtn(txt, label, fn) {
+    const b = el('button', { class: 'ib sq', text: txt, 'aria-label': label });
+    let t1 = 0, t2 = 0;
+    const stopR = () => { clearTimeout(t1); clearInterval(t2); };
+    b.addEventListener('pointerdown', e => { e.preventDefault(); fn(); t1 = setTimeout(() => { t2 = setInterval(fn, 60); }, 400); });
+    ['pointerup', 'pointerleave', 'pointercancel'].forEach(ev => b.addEventListener(ev, stopR));
+    return b;
+  }
+  function build() {
+    const box = $('imp'); box.innerHTML = '';
+    const top = el('div', { class: 'mtop' });
+    const back = el('button', { class: 'back', text: '‹', 'aria-label': 'Back' }); back.onclick = close;
+    const rst = el('button', { class: 'c', text: 'Reset' });
+    rst.onclick = () => App.confirmDialog('Reset this import?', 'Selection, length, original tempo and channel choice go back to how they were when you opened the file.', 'Reset', () => { stopPlay(); reset(); refresh(); });
+    const atM = el('button', { class: 'c danger', text: 'Import at marker' }); atM.onclick = () => doImport('marker');
+    const atS = el('button', { class: 'c', text: 'Import at start' }); atS.onclick = () => doImport('start');
+    top.append(back, el('h1', { text: `Import · ${S.name} · ${(S.buf.sampleRate / 1000).toFixed(1).replace('.0', '')} kHz` }), rst, atM, atS);
+    const area = el('div', { class: 'icv' }); cv = el('canvas'); area.append(cv); g = cv.getContext('2d');
+    // row 1: selection
+    const r1 = el('div', { class: 'irow' });
+    S.playBtn = btn(ICON.loop, '', 'Play the selection as a loop', togglePlay);
+    S.metBtn = btn(ICON.met, '', 'Metronome on or off', () => { S.click = !S.click; S.metBtn.classList.toggle('on2', S.click); if (S.player) S.player.clickGain.gain.value = S.click ? 0.7 : 0; });
+    S.lenBtn = el('button', { class: 'ib' }); S.lenBtn.onclick = lengthDialog;
+    S.bpmIn = el('input', { type: 'number', class: 'bpm', step: '0.1', inputmode: 'decimal', 'aria-label': 'Original tempo in BPM' });
+    S.bpmIn.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); S.bpmIn.blur(); } });
+    S.bpmIn.onchange = () => { const v = +S.bpmIn.value; if (v >= 20 && v <= 400) { S.b = S.a + S.N * 60 / v; changed(); } else refresh(); };
+    const nud = d => () => { S.a += d; S.b += d; changed(); };
+    const nudE = d => () => { if (S.b + d > S.a + 0.02) { S.b += d; changed(); } };
+    r1.append(S.playBtn, S.metBtn, S.lenBtn, el('span', { class: 'lab', text: 'Original' }), S.bpmIn, el('span', { class: 'lab', text: 'BPM' }), el('span', { style: 'flex:1' }),
+      el('span', { class: 'lab', text: 'Start' }), repeatBtn('◀', 'Start earlier', nud(-0.003)), repeatBtn('▶', 'Start later', nud(0.003)),
+      el('span', { class: 'lab', text: 'End' }), repeatBtn('◀', 'End earlier', nudE(-0.003)), repeatBtn('▶', 'End later', nudE(0.003)));
+    // row 2: warp
+    const r2 = el('div', { class: 'irow w' });
+    S.warpSeg = el('span'); S.pitch = el('div', { class: 'pitch' }); S.info = el('span', { class: 'info' }); S.chanSeg = el('span');
+    S.prevBtn = el('button', { class: 'ib pv', text: 'Preview' });
+    S.prevBtn.onclick = () => { S.preview = !S.preview; refresh(); if (S.player) startPlay(); };
+    r2.append(el('span', { style: 'font-size:12px;font-weight:700;color:#c3adff', text: 'Warp' }), S.warpSeg, S.pitch, S.prevBtn, S.info, S.chanSeg);
+    box.append(top, area, r1, r2);
+    attachGestures();
+    refresh();
+  }
+  function refresh() {
+    if (!S) return;
+    const per = S.unit === 'bars' ? P().bpb : 1;
+    S.lenBtn.textContent = `Length ${S.unit === 'bars' ? S.N / P().bpb : S.N} ${S.unit === 'bars' ? (S.N / P().bpb === 1 ? 'bar' : 'bars') : (S.N === 1 ? 'beat' : 'beats')} ▾`;
+    if (document.activeElement !== S.bpmIn) S.bpmIn.value = origBpm().toFixed(1);
+    S.warpSeg.innerHTML = ''; S.warpSeg.append(seg(['Varispeed', 'Stretch'], 'Varispeed', 'w', o => { if (o === 'Stretch') App.toast('Stretch and free pitch come in v0.2.1'); }));
+    const sp = speed(), st = 12 * Math.log2(sp);
+    S.pitch.innerHTML = `<span style="font-size:12px">Pitch</span><svg width="14" height="14" viewBox="0 0 16 16"><path d="M6.5 9.5l3-3M5 11a2.5 2.5 0 0 1 0-3.5L6.5 6M11 5a2.5 2.5 0 0 1 0 3.5L9.5 10" fill="none" stroke="currentColor" stroke-width="1.5"/></svg><b>${st >= 0 ? '+' : '−'}${Math.abs(st).toFixed(1)} st</b>`;
+    S.prevBtn.classList.toggle('on2', S.preview); S.prevBtn.textContent = S.preview ? 'Preview on' : 'Preview';
+    const pct = (sp - 1) * 100;
+    S.info.textContent = Math.abs(pct) < 0.05 ? `same tempo as the project (${P().bpm} BPM)` : `${pct > 0 ? '+' : '−'}${Math.abs(pct).toFixed(1)}% → ${P().bpm} BPM`;
+    const chans = S.buf.numberOfChannels > 1 ? ['Stereo', 'Mono', 'L', 'R'] : ['Mono'];
+    S.chanSeg.innerHTML = ''; S.chanSeg.append(seg(chans, S.chan, '', o => { S.chan = o; refresh(); if (S.player) startPlay(); }));
+    S.metBtn.classList.toggle('on2', S.click);
+    draw();
+  }
+  let restartT = 0;
+  function changed() { refresh(); if (S.player) { clearTimeout(restartT); restartT = setTimeout(startPlay, 150); } }
+  function lengthDialog() {
+    App.dialog((d, closeD) => {
+      let unit = S.unit, num = unit === 'bars' ? S.N / P().bpb : S.N;
+      const val = el('span', { style: 'min-width:60px;text-align:center;font-size:20px;font-weight:700' });
+      const paint = () => { val.textContent = String(num); };
+      const step = dlt => { num = Math.max(unit === 'bars' ? 0.25 : 1, Math.round((num + dlt) * 4) / 4); if (unit === 'beats') num = Math.max(1, Math.round(num)); paint(); };
+      const mk = (t, f) => { const b = el('button', { class: 'c', style: 'width:52px;font-size:18px', text: t }); b.onclick = f; return b; };
+      const segU = el('div', { class: 'btnrow' });
+      const paintU = () => { segU.innerHTML = ''; ['bars', 'beats'].forEach(u => { const b = el('button', { class: u === unit ? 'primary' : '', text: u }); b.onclick = () => { if (u !== unit) { num = u === 'beats' ? Math.round(num * P().bpb) : Math.max(0.25, Math.round(num / P().bpb * 4) / 4); unit = u; } paintU(); paint(); }; segU.append(b); }); };
+      paint(); paintU();
+      const ok = el('button', { class: 'primary', text: 'Set length' });
+      ok.onclick = () => { const N = Math.max(1, Math.round(unit === 'bars' ? num * P().bpb : num)); S.N = N; S.unit = unit === 'bars' && N % P().bpb === 0 ? 'bars' : 'beats'; closeD(); changed(); };
+      const c = el('button', { text: 'Cancel' }); c.onclick = closeD;
+      d.append(el('h3', { text: 'The selection is…' }), el('div', { style: 'display:flex;align-items:center;gap:10px;justify-content:center' }, mk('−', () => step(-1)), val, mk('+', () => step(1))), segU,
+        el('p', { class: 'note', text: 'The original tempo follows from this and the selection’s length.' }), el('div', { class: 'btnrow' }, c, ok));
+    });
+  }
+
+  // ---------- drawing ----------
+  function resize() {
+    if (!cv) return;
+    const r = cv.getBoundingClientRect(); dpr = window.devicePixelRatio || 1; W = r.width; H = r.height;
+    cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); draw();
+  }
+  const tx = t => (t - S.view.t0) / S.view.span * W;
+  const xt = x => S.view.t0 + x / W * S.view.span;
+  function draw() {
+    if (!S || !g) return;
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.fillStyle = '#140e17'; g.fillRect(0, 0, W, H);
+    const dur = S.buf.duration, xa = tx(S.a), xb = tx(S.b), beatLen = (S.b - S.a) / S.N, bpb = P().bpb;
+    // ruler
+    g.fillStyle = '#1d1521'; g.fillRect(0, 0, W, RH);
+    g.fillStyle = 'rgba(127,212,224,.18)'; g.fillRect(xa, 0, xb - xa, RH);
+    const k0 = Math.floor((S.view.t0 - S.a) / beatLen), k1 = Math.ceil((S.view.t0 + S.view.span - S.a) / beatLen);
+    const showBeats = beatLen / S.view.span * W > 6;
+    g.font = '600 12px system-ui, sans-serif'; g.textBaseline = 'top';
+    for (let k = k0; k <= k1 && k - k0 < 4000; k++) {
+      const bar = ((k % bpb) + bpb) % bpb === 0;
+      if (!bar && !showBeats) continue;
+      const x = Math.round(tx(S.a + k * beatLen)) + .5;
+      g.strokeStyle = bar ? '#5a4b63' : '#2c2232'; g.beginPath(); g.moveTo(x, RH); g.lineTo(x, H); g.stroke();
+      if (bar && k >= 0 && k < S.N) { g.fillStyle = '#f2edf4'; g.fillText(String(k / bpb + 1), x + 4, 4); }
+      else if (bar) { g.fillStyle = '#6f6377'; g.fillText(String(Math.floor(k / bpb) + 1), x + 4, 4); }
+    }
+    g.fillStyle = '#ab9fb2'; g.font = '11px system-ui, sans-serif'; g.textBaseline = 'middle';
+    g.fillText('⌕ ⇔  swipe = move view · pinch = zoom', 8, RH - 10);
+    g.strokeStyle = '#3b3042'; g.beginPath(); g.moveTo(0, RH - .5); g.lineTo(W, RH - .5); g.stroke();
+    // waveform of the file
+    const wy = RH + 16, wh = H - RH - 32, mid = wy + wh / 2, amp = wh / 2 - 4;
+    const fx1 = tx(0), fx2 = tx(dur);
+    g.fillStyle = 'rgba(127,212,224,.14)'; g.fillRect(fx1, wy, fx2 - fx1, wh);
+    g.strokeStyle = '#7fd4e0'; g.strokeRect(fx1 + .5, wy + .5, fx2 - fx1 - 1, wh - 1);
+    g.fillStyle = '#7fd4e0b0';
+    const pk = S.peaks, rate = S.buf.sampleRate;
+    for (let x = Math.max(0, Math.floor(fx1)); x < Math.min(W, fx2); x++) {
+      const i0 = Math.floor(xt(x) * rate / pk.step), i1 = Math.ceil(xt(x + 1) * rate / pk.step);
+      let lo = 0, hi = 0;
+      for (let i = Math.max(0, i0); i < Math.min(pk.mn.length, Math.max(i0 + 1, i1)); i++) { if (pk.mn[i] < lo) lo = pk.mn[i]; if (pk.mx[i] > hi) hi = pk.mx[i]; }
+      g.fillRect(x, mid - Math.min(1, hi) * amp, 1, Math.max(1, (hi - lo) * amp));
+    }
+    // dim outside the selection
+    g.fillStyle = 'rgba(20,14,23,.72)'; g.fillRect(0, RH, xa, H - RH); g.fillRect(xb, RH, W - xb, H - RH);
+    // silence where the selection runs past the file
+    g.setLineDash([4, 4]); g.strokeStyle = '#6f6377';
+    g.fillStyle = '#ab9fb2'; g.font = '11px system-ui, sans-serif'; g.textAlign = 'center';
+    if (S.a < 0) { const x2 = Math.min(xb, fx1); g.strokeRect(xa + .5, wy + .5, x2 - xa, wh - 1); if (x2 - xa > 50) g.fillText('silence', (xa + x2) / 2, mid); }
+    if (S.b > dur) { const x1 = Math.max(xa, fx2); g.strokeRect(x1 + .5, wy + .5, xb - x1, wh - 1); if (xb - x1 > 50) g.fillText('silence', (x1 + xb) / 2, mid); }
+    g.setLineDash([]); g.textAlign = 'start';
+    // markers and move handle
+    g.fillStyle = '#f2edf4';
+    rr(xa - 6, RH + 6, 12, H - RH - 12, 5); g.fill();
+    rr(xb - 6, RH + 6, 12, H - RH - 12, 5); g.fill();
+    const hx = (xa + xb) / 2;
+    rr(hx - 44, RH + 4, 88, 26, 13); g.fill();
+    g.fillStyle = '#17111a'; g.font = '700 12px system-ui, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillText('⇔ move', hx, RH + 17); g.textAlign = 'start';
+    // play position
+    if (S.player) {
+      const p = S.player, ctx = Engine.context();
+      const el2 = ((ctx.currentTime - p.t0) * p.rate) % (S.b - S.a);
+      if (el2 >= 0) { const x = tx(S.a + el2); g.fillStyle = '#f2edf4'; g.fillRect(x - 1, RH, 2, H - RH); }
+    }
+  }
+  function rr(x, y, w, h, r) { g.beginPath(); g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + h, r); g.arcTo(x + w, y + h, x, y + h, r); g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath(); }
+
+  // ---------- gestures ----------
+  function attachGestures() {
+    const pts = new Map(); let gs = null;
+    cv.addEventListener('pointerdown', e => {
+      cv.setPointerCapture(e.pointerId);
+      pts.set(e.pointerId, { x: e.offsetX, y: e.offsetY });
+      if (pts.size === 2) {
+        const [p1, p2] = [...pts.values()];
+        gs = { k: 'pinch', d0: Math.abs(p1.x - p2.x) || 1, span0: S.view.span, t: xt((p1.x + p2.x) / 2), mx: (p1.x + p2.x) / 2 };
+        return;
+      }
+      const x = e.offsetX, y = e.offsetY;
+      if (y < RH) { gs = { k: 'pan', x0: x, t00: S.view.t0 }; return; }
+      const hx = (tx(S.a) + tx(S.b)) / 2;
+      if (Math.abs(x - hx) < 50 && y < RH + 36) { gs = { k: 'move', x0: x, a0: S.a, b0: S.b }; return; }
+      const da = Math.abs(x - tx(S.a)), db = Math.abs(x - tx(S.b));
+      gs = da <= db ? { k: 'a', off: S.a - xt(x) } : { k: 'b', off: S.b - xt(x) };
+    });
+    cv.addEventListener('pointermove', e => {
+      if (!pts.has(e.pointerId) || !gs) return;
+      pts.set(e.pointerId, { x: e.offsetX, y: e.offsetY });
+      const x = e.offsetX;
+      if (gs.k === 'pinch') {
+        const [p1, p2] = [...pts.values()]; if (!p2) return;
+        const d = Math.abs(p1.x - p2.x) || 1;
+        S.view.span = Math.min(Math.max(0.02, gs.span0 * gs.d0 / d), Math.max(S.buf.duration * 4, 10));
+        S.view.t0 = gs.t - gs.mx / W * S.view.span; draw(); return;
+      }
+      if (gs.k === 'pan') { S.view.t0 = gs.t00 - (x - gs.x0) / W * S.view.span; draw(); return; }
+      if (gs.k === 'move') { const dt = (x - gs.x0) / W * S.view.span; S.a = gs.a0 + dt; S.b = gs.b0 + dt; changed(); return; }
+      if (gs.k === 'a') { S.a = Math.min(xt(x) + gs.off, S.b - 0.02); changed(); return; }
+      if (gs.k === 'b') { S.b = Math.max(xt(x) + gs.off, S.a + 0.02); changed(); return; }
+    });
+    const end = e => { pts.delete(e.pointerId); if (gs && gs.k === 'pinch' && pts.size) return; gs = null; };
+    cv.addEventListener('pointerup', end); cv.addEventListener('pointercancel', end);
+    window.addEventListener('resize', () => { if (S) resize(); });
+  }
+
+  // ---------- audio: the selection with silence where it runs past the file ----------
+  function selectionBuffer() {
+    const rate = S.buf.sampleRate, frames = Math.max(1, Math.round((S.b - S.a) * rate)), start = Math.round(S.a * rate);
+    const src = []; for (let c = 0; c < Math.min(2, S.buf.numberOfChannels); c++) src.push(S.buf.getChannelData(c));
+    const outCh = S.chan === 'Stereo' ? src.length : 1;
+    const out = Engine.createBuffer(outCh, frames);
+    const i0 = Math.max(0, -start), i1 = Math.min(frames, S.buf.length - start);
+    for (let c = 0; c < outCh; c++) {
+      const o = out.getChannelData(c);
+      for (let i = i0; i < i1; i++) {
+        const j = start + i;
+        o[i] = S.chan === 'Stereo' ? src[c][j] : S.chan === 'L' ? src[0][j] : S.chan === 'R' ? src[src.length - 1][j] : (src[0][j] + src[src.length - 1][j]) / 2;
+      }
+    }
+    return out;
+  }
+  function clickBuffer(frames, rate) {
+    const b = Engine.createBuffer(1, frames), d = b.getChannelData(0), beat = frames / S.N, bpb = P().bpb;
+    for (let k = 0; k < S.N; k++) {
+      const s = Math.round(k * beat), f = k % bpb === 0 ? 1600 : 1050;
+      for (let i = 0; i < rate * 0.03 && s + i < frames; i++) d[s + i] += Math.sin(2 * Math.PI * f * i / rate) * Math.exp(-i / (rate * 0.006)) * (k % bpb === 0 ? 0.8 : 0.5);
+    }
+    return b;
+  }
+  async function startPlay() {
+    if (!S) return;
+    stopPlay(true);
+    await Engine.resume();
+    const ctx = Engine.context(), buf = selectionBuffer(), rate = S.preview ? speed() : 1;
+    const out = ctx.createGain(); out.connect(ctx.destination);
+    const clickGain = ctx.createGain(); clickGain.gain.value = S.click ? 0.7 : 0; clickGain.connect(out);
+    const s1 = ctx.createBufferSource(); s1.buffer = buf; s1.loop = true; s1.playbackRate.value = rate; s1.connect(out);
+    const s2 = ctx.createBufferSource(); s2.buffer = clickBuffer(buf.length, buf.sampleRate); s2.loop = true; s2.playbackRate.value = rate; s2.connect(clickGain);
+    const t0 = ctx.currentTime + 0.08;
+    s1.start(t0); s2.start(t0);
+    S.player = { s1, s2, out, clickGain, t0, rate };
+    S.playBtn.innerHTML = ICON.stop; S.playBtn.classList.add('on2');
+    const anim = () => { if (S && S.player) { draw(); requestAnimationFrame(anim); } };
+    requestAnimationFrame(anim);
+  }
+  function stopPlay(keepIcon) {
+    if (!S || !S.player) return;
+    try { S.player.s1.stop(); S.player.s2.stop(); S.player.out.disconnect(); } catch (e) {}
+    S.player = null;
+    if (!keepIcon && S.playBtn) { S.playBtn.innerHTML = ICON.loop; S.playBtn.classList.remove('on2'); }
+    draw();
+  }
+  function togglePlay() { if (S.player) stopPlay(); else startPlay(); }
+
+  async function doImport(at) {
+    stopPlay();
+    const p = P(), rate = Engine.rate();
+    const outFrames = Math.round(S.N * 60 / p.bpm * rate);
+    App.busy(true, 'Importing…');
+    try {
+      const sel = selectionBuffer();
+      let result;
+      if (Math.abs(speed() - 1) < 1e-4) {
+        result = Engine.createBuffer(sel.numberOfChannels, outFrames);
+        for (let c = 0; c < sel.numberOfChannels; c++) result.getChannelData(c).set(sel.getChannelData(c).subarray(0, Math.min(sel.length, outFrames)));
+      } else result = await Engine.renderVarispeed(sel, speed(), outFrames);
+      $('busyText').textContent = 'Saving…';
+      await Media.fromAudioBuffer(S.buf, S.name + ' (original)', 'original');
+      const f = await Media.fromAudioBuffer(result, S.name, 'import');
+      App.busy(false);
+      const N = S.N;
+      close();
+      App.placeImported(f, N, at);
+    } catch (e) { App.busy(false); App.toast('Import failed: ' + e.message); }
+  }
+
+  return { open };
+})();

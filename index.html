@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <meta name="theme-color" content="#17111a">
 <title>Greddle</title>
 <link rel="manifest" href="manifest.webmanifest">
@@ -13,7 +13,8 @@
 <div id="app">
   <div id="main">
     <div id="left">
-      <div id="corner"><b id="bpmLabel">96 BPM</b><span id="measLabel">4/4</span></div>
+      <div id="corner"><b id="bpmLabel">96 BPM</b><span id="measLabel">4/4</span><span class="grow"></span>
+        <button id="zoomBtn" aria-label="Zoom menu"><svg viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg></button></div>
       <div id="rHead" class="head rec">
         <button class="num" id="rNum" aria-label="Recording track">R<small>Rec track</small></button>
         <button class="ms" disabled aria-label="Recording track mute or solo">–</button>
@@ -21,61 +22,73 @@
       </div>
       <div id="headWrap"><div id="heads"></div></div>
     </div>
-    <div id="right">
-      <canvas id="cv"></canvas>
-      <div id="zoom">
-        <button id="zOut" aria-label="Zoom out">−</button>
-        <button id="zIn" aria-label="Zoom in">+</button>
-        <button id="hOut" aria-label="Lower tracks">↕−</button>
-        <button id="hIn" aria-label="Taller tracks">↕+</button>
-      </div>
-    </div>
+    <div id="right"><canvas id="cv"></canvas></div>
   </div>
   <div id="bar">
-    <button id="bRec" class="rec soon"><svg viewBox="0 0 18 18"><circle cx="9" cy="9" r="6"/></svg>Rec</button>
-    <button id="bPlay" class="play"><svg viewBox="0 0 18 18" id="playIcon"><path d="M5 3l10 6-10 6z"/></svg><span id="playLabel">Play</span></button>
-    <button id="bStop"><svg viewBox="0 0 18 18"><rect x="4" y="4" width="10" height="10" rx="1.5"/></svg>Stop</button>
-    <button id="bStart"><svg viewBox="0 0 18 18"><path d="M4 3h2v12H4zM15 3L7 9l8 6z"/></svg>Song start</button>
-    <button id="bLoop"><svg viewBox="0 0 18 18" class="line"><path d="M4 8a5 5 0 0 1 9-3M14 10a5 5 0 0 1-9 3M13 2v3h-3M5 16v-3h3"/></svg>Loop</button>
-    <button id="bClick"><svg viewBox="0 0 18 18" class="line"><path d="M6 16h6L10 3H8zM9 11l5-6"/></svg>Click</button>
-    <button id="bUndo" class="soon"><svg viewBox="0 0 18 18" class="line"><path d="M7 5L3 9l4 4M3 9h8a4 4 0 0 1 0 8"/></svg>Undo</button>
-    <button id="bRedo" class="soon"><svg viewBox="0 0 18 18" class="line"><path d="M11 5l4 4-4 4M15 9H7a4 4 0 0 0 0 8"/></svg>Redo</button>
-    <button id="bMenu"><svg viewBox="0 0 18 18" class="line"><path d="M3 5h12M3 9h12M3 13h12"/></svg>Menu</button>
+    <button id="bRec" class="rec soon" aria-label="Record"><svg viewBox="0 0 18 18"><circle cx="9" cy="9" r="6"/></svg></button>
+    <button id="bPlay" class="play" aria-label="Play or pause"><svg viewBox="0 0 18 18" id="playIcon"><path d="M5 3l10 6-10 6z"/></svg></button>
+    <button id="bStop" aria-label="Stop"><svg viewBox="0 0 18 18"><rect x="4" y="4" width="10" height="10" rx="1.5"/></svg></button>
+    <button id="bStart" aria-label="Song start"><svg viewBox="0 0 18 18"><path d="M4 3h2v12H4zM15 3L7 9l8 6z"/></svg></button>
+    <button id="bLoop" aria-label="Loop on or off"><svg viewBox="0 0 18 18" class="line"><path d="M4 8a5 5 0 0 1 9-3M14 10a5 5 0 0 1-9 3M13 2v3h-3M5 16v-3h3"/></svg></button>
+    <button id="bClick" aria-label="Metronome on or off"><svg viewBox="0 0 18 18" class="line"><path d="M6 16h6L10 3H8zM9 11l5-6"/></svg></button>
+    <button id="bUndo" class="soon" aria-label="Undo"><svg viewBox="0 0 18 18" class="line"><path d="M7 5L3 9l4 4M3 9h8a4 4 0 0 1 0 8"/></svg></button>
+    <button id="bRedo" class="soon" aria-label="Redo"><svg viewBox="0 0 18 18" class="line"><path d="M11 5l4 4-4 4M15 9H7a4 4 0 0 0 0 8"/></svg></button>
+    <button id="bMenu" aria-label="Menu"><svg viewBox="0 0 18 18" class="line"><path d="M3 5h12M3 9h12M3 13h12"/></svg></button>
   </div>
 
-  <div id="sheet" class="hidden" role="dialog" aria-modal="true"></div>
-  <div id="menu" class="hidden" role="dialog" aria-modal="true">
-    <div class="mtop"><button id="mClose" aria-label="Close menu">‹</button><h1>Menu</h1><span class="ver">Greddle v0.1</span></div>
+  <div id="pop" class="hidden"></div>
+
+  <div id="menu" class="screen hidden" role="dialog" aria-modal="true">
+    <div class="mtop"><button class="back" data-close="menu" aria-label="Close menu">‹</button><h1>Menu</h1><span class="ver" id="verLabel"></span></div>
     <div class="mgrid">
       <section><h2>Song</h2>
-        <div class="row"><span>Tempo</span><span id="mTempo">96 BPM · fixed</span></div>
-        <div class="row"><span>Measure</span><span id="mMeas">4/4</span></div>
+        <div class="row"><span>Tempo</span><span id="mTempo"></span></div>
+        <label class="row"><span>Measure</span><select id="mMeas"></select></label>
         <label class="row"><span>Grid</span>
           <select id="mGrid">
-            <option value="flex">Flexible</option>
-            <option value="4">1 bar</option>
-            <option value="1">1 beat</option>
-            <option value="0.5">1/2 beat</option>
-            <option value="0.25">1/4 beat</option>
+            <option value="flex">Flexible</option><option value="4">1 bar</option><option value="1">1 beat</option><option value="0.5">1/2 beat</option><option value="0.25">1/4 beat</option>
           </select></label>
+        <p class="note">Flexible: bar or beat, finer as you zoom in.</p>
         <label class="sl"><span>Master</span><input type="range" id="mMaster" min="0" max="1.5" step="0.01" value="1"></label>
-        <label class="sl"><span>Click</span><input type="range" id="mClickVol" min="0" max="1.5" step="0.01" value="0.6"></label>
+        <label class="sl"><span>Metronome</span><input type="range" id="mClickVol" min="0" max="1.5" step="0.01" value="0.6"></label>
       </section>
-      <section><h2>Test (v0.1)</h2>
-        <button id="mLoad">Load a WAV onto the empty track</button>
-        <input type="file" id="fileIn" accept="audio/*,.wav" hidden>
-        <p class="note">It lands at the play marker, length rounded to whole beats. Proper import comes in v0.2.</p>
-        <button id="mReset">Reset demo song</button>
+      <section><h2>Import</h2>
+        <button id="mImpMarker">Import at marker</button>
+        <button id="mImpStart">Import at start</button>
+        <button id="mImpAdv">Advanced import…</button>
+        <p class="note">You can pick several files at once. Each gets its own track.</p>
+        <input type="file" id="fileIn" accept="audio/*,.wav,.mp3,.m4a,.ogg,.flac,.aac" multiple hidden>
+        <input type="file" id="fileAdv" accept="audio/*,.wav,.mp3,.m4a,.ogg,.flac,.aac" hidden>
       </section>
-      <section><h2>Coming next</h2>
-        <p class="note">v0.2 projects and import · v0.3 editing, undo · v0.4 recording · v0.5 groups and fusing · v0.6 export · v0.7 APK</p>
+      <section><h2>Project</h2>
+        <div class="row"><span>Name</span><span id="mName"></span></div>
+        <button id="mProjects">Projects…</button>
+        <button id="mBackup">Export backup of this project</button>
+        <p class="note" id="mStore"></p>
       </section>
     </div>
   </div>
+
+  <div id="projects" class="screen hidden" role="dialog" aria-modal="true">
+    <div class="mtop"><button class="back" data-close="projects" aria-label="Close projects">‹</button><h1>Projects</h1>
+      <button id="pImport">Import backup</button><button id="pNew" class="primary">New project</button>
+      <input type="file" id="backupIn" accept=".greddle,application/octet-stream" hidden></div>
+    <div id="pList"></div>
+    <div class="pfoot" id="pFoot"></div>
+  </div>
+
+  <div id="imp" class="screen hidden" role="dialog" aria-modal="true"></div>
+
+  <div id="dim" class="hidden"></div>
+  <div id="dlg" class="hidden" role="dialog" aria-modal="true"></div>
   <div id="toast"></div>
+  <div id="busy" class="hidden"><div><span id="busyText">Working…</span></div></div>
   <div id="rotate">Turn your phone sideways. Greddle works in landscape.</div>
 </div>
+<script src="db.js"></script>
 <script src="engine.js"></script>
+<script src="media.js"></script>
 <script src="app.js"></script>
+<script src="advimport.js"></script>
 </body>
 </html>
