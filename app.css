@@ -4,7 +4,7 @@ html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:14px/1
 button,select,input{font:inherit;color:inherit}
 button{cursor:pointer}
 #app{position:fixed;inset:0;display:flex;flex-direction:column;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
-#main{flex:1;display:flex;min-height:0}
+#main{flex:1;display:flex;min-height:0;position:relative}
 #left{width:var(--headW);flex:none;display:flex;flex-direction:column;background:var(--side);border-right:1px solid var(--line)}
 #corner{height:46px;flex:none;display:flex;align-items:center;gap:5px;padding:0 4px 0 7px;border-bottom:1px solid var(--line);font-size:11px;color:var(--dim);white-space:nowrap}
 #corner b{color:var(--ink)}
@@ -155,3 +155,13 @@ button.val.tap{min-height:34px!important;width:auto!important;min-width:64px;pad
 #recs .rmenu .row{display:flex;align-items:center;gap:8px;min-height:38px}
 #recs .rmenu .row>span.lbl{width:58px;flex:none;font-size:13px}
 #recs .rmenu input[type=range]{flex:1}
+#bar #bPlay,#bar #bStop{flex:1.6}
+#bar #bStart{flex:.7;opacity:.55}
+#inMeter{position:absolute;left:0;bottom:0;width:3px;pointer-events:none;background:rgba(255,255,255,.04)}
+#inFill{position:absolute;left:0;right:0;bottom:0;height:0;background:#9be39b}
+#inClip{position:absolute;left:5px;font-size:9px;font-weight:800;padding:1px 4px;border-radius:4px;background:var(--rec);color:#1a0d0c;pointer-events:none}
+#rPlace{position:absolute;right:6px;width:40px;height:34px;min-height:0;border-radius:10px;border:1px solid #ff8a8066;background:#3a2228cc;color:#ffd6d2;display:grid;place-items:center;padding:0}
+#rPlace svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+#scrollInd{position:absolute;left:0;width:3px;pointer-events:none;z-index:2}
+#scrollThumb{position:absolute;left:0;right:0;background:rgba(242,237,244,.22);border-radius:2px}
+.hidden{display:none!important}

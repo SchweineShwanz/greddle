@@ -11,7 +11,7 @@ const Recs = (() => {
 
   function list() {
     const p = P();
-    let l = p.recordings.filter(r => r.status !== 'recording' && (S.archived || !r.archived) && (S.tag === 'all' || (S.tag === 'none' ? !r.tag : r.tag === S.tag)));
+    let l = p.recordings.filter(r => r.status !== 'recording' && (S.archived || (!r.archived && !r.trashed)) && (S.tag === 'all' || (S.tag === 'none' ? !r.tag : r.tag === S.tag)));
     if (S.sort === 'newest') l.sort((a, b) => b.created - a.created);
     else if (S.sort === 'oldest') l.sort((a, b) => a.created - b.created);
     else l.sort((a, b) => (a.name || App.label(a)).localeCompare(b.name || App.label(b)));
@@ -49,7 +49,7 @@ const Recs = (() => {
     const hw = el('div', { class: 'rheads' }, S.heads);
     const area = el('div', { class: 'rcv' }); cv = el('canvas'); area.append(cv); g = cv.getContext('2d');
     body.append(hw, area);
-    const bar = el('div', { class: 'irow' });
+    const bar = el('div', { class: 'irow' }), faders = el('div', { class: 'irow w' });
     S.playBtn = el('button', { class: 'ib', html: ICON.play, 'aria-label': 'Play or pause' });
     S.playBtn.onclick = async () => { if (App.T.playing) App.pause(); else { await App.play(S.sel ? S.sel.a : S.marker); anim(); } paintBar(); };
     const st = el('button', { class: 'ib', html: ICON.stop, 'aria-label': 'Stop' }); st.onclick = () => { App.stop(); paintBar(); draw(); };
@@ -59,15 +59,19 @@ const Recs = (() => {
     S.recVol = el('div', { class: 'sl2' });
     const place = el('button', { class: 'ib danger', text: 'Place on track' });
     place.onclick = () => { const r = selRec(); if (!r) return; const t = App.placeRec(r, S.sel); if (t) App.toast(`${App.label(r)} placed on ${App.label(t)}. Close this screen to see it.`); };
-    bar.append(S.playBtn, st, S.mBtn, song, S.recVol, place);
-    box.append(top, body, bar);
+    S.clickBtn = el('button', { class: 'ib', html: '<svg viewBox="0 0 18 18" style="width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.6"><path d="M6 16h6L10 3H8zM9 11l5-6"/></svg>', 'aria-label': 'Metronome on or off' });
+    S.clickBtn.onclick = () => { App.toggleClick(); paintBar(); };
+    place.style.marginLeft = 'auto';
+    faders.append(song, S.recVol);
+    bar.append(S.playBtn, st, S.mBtn, S.clickBtn, place);
+    box.append(top, body, faders, bar);
     gestures();
     paint();
   }
   function paint() {
     if (!S) return;
     const tg = S.tag === 'all' ? 'all' : S.tag === 'none' ? 'no tag' : ((P().tags.find(t => t.id === S.tag) || {}).name || '?');
-    S.tagBtn.textContent = `Tag: ${tg}${S.archived ? ' + archived' : ''} ▾`;
+    S.tagBtn.textContent = `Tag: ${tg}${S.archived ? ' + archived, trash' : ''} ▾`;
     S.sortBtn.textContent = `Sort: ${S.sort} ▾`;
     S.heads.innerHTML = '';
     S.heads.style.transform = `translateY(${-S.sy}px)`;
@@ -75,7 +79,8 @@ const Recs = (() => {
     for (const r of list()) {
       const tag = App.tagOf(r), col = tag ? tag.color : '#ab9fb2';
       const row = el('div', { class: 'rhead' + (r.id === cur ? ' sel' : '') });
-      const num = el('button', { class: 'num', style: `color:${r.id === cur ? App.REC_COLOR : '#f2edf4'}` }, App.label(r) + (r.archived ? ' · archived' : ''), el('small', { style: 'color:' + col, text: r.name || (tag ? tag.name : 'no tag') }));
+      const left = r.trashed ? Math.max(0, 7 - Math.floor((Date.now() - r.trashed) / 864e5)) : 0;
+      const num = el('button', { class: 'num', style: `color:${r.id === cur ? App.REC_COLOR : '#f2edf4'}` }, App.label(r) + (r.trashed ? ` · trash, ${left} d` : r.archived ? ' · archived' : ''), el('small', { style: 'color:' + col, text: r.name || (tag ? tag.name : 'no tag') }));
       let last = 0;
       num.onclick = () => { const n = performance.now(); if (n - last < 300) { jumpTo(r); last = 0; return; } last = n; choose(r); };
       const dd = el('button', { class: 'dd', html: DD, 'aria-label': 'Recording menu' }); dd.onclick = () => recMenu(r, dd);
@@ -87,6 +92,7 @@ const Recs = (() => {
     if (!S) return;
     S.playBtn.innerHTML = App.T.playing ? ICON.pause : ICON.play;
     S.mBtn.textContent = 'M'; S.mBtn.classList.toggle('on2', S.songMute);
+    S.clickBtn.style.cssText = App.clickOn() ? 'border-color:#ffcf5a;color:#ffcf5a;background:#3a3018' : '';
     S.mBtn.style.cssText = 'width:44px;font-weight:800;' + (S.songMute ? 'background:#ffcf5a;color:#241b05;border:0' : '');
     S.recVol.innerHTML = '';
     const r = selRec();
@@ -107,7 +113,7 @@ const Recs = (() => {
       ['All', S.tag === 'all', () => { S.tag = 'all'; paint(); }],
       ['No tag', S.tag === 'none', () => { S.tag = 'none'; paint(); }],
       ...P().tags.map(t => [t.name, S.tag === t.id, () => { S.tag = t.id; paint(); }]),
-      [S.archived ? 'Hide archived recordings' : 'Also show archived recordings', false, () => { S.archived = !S.archived; paint(); }]]);
+      [S.archived ? 'Hide archived and trash' : 'Also show archived and trash', false, () => { S.archived = !S.archived; paint(); }]]);
   }
   function sortMenu() { pick('Sort', [['newest', S.sort === 'newest', () => { S.sort = 'newest'; paint(); }], ['oldest', S.sort === 'oldest', () => { S.sort = 'oldest'; paint(); }], ['name', S.sort === 'name', () => { S.sort = 'name'; paint(); }]]); }
   let menu = null;
@@ -129,6 +135,8 @@ const Recs = (() => {
     menu.append(el('div', { class: 'grid2' },
       b('Name and tag…', () => { closeMenu(); App.renameTagDialog(r, null, paint); }),
       b('Place on track', () => { closeMenu(); const t = App.placeRec(r, S.sel); if (t) App.toast(`${App.label(r)} placed on ${App.label(t)}`); }),
+      r.trashed ? b('Restore from trash', () => { closeMenu(); delete r.trashed; App.applyAll(); App.dirty(); paint(); App.toast(`${App.label(r)} is back`); }) :
+        b('Move to trash', () => { closeMenu(); App.trashRec(r); paint(); }, 'danger'),
       b(r.archived ? 'Unarchive' : 'Archive', () => { closeMenu(); r.archived = !r.archived; if (r.archived && P().rec.shown === r.id) { const n = list()[0]; P().rec.shown = n ? n.id : null; } App.applyAll(); App.dirty(); paint(); App.toast(r.archived ? `${App.label(r)} archived. It is never deleted; “Also show archived” brings it back.` : `${App.label(r)} is back`); })));
     const ar = anchor.getBoundingClientRect();
     menu.style.left = Math.min(window.innerWidth - 330, ar.right + 6) + 'px';
@@ -170,7 +178,7 @@ const Recs = (() => {
       }
       g.strokeStyle = col; g.lineWidth = r.id === cur ? 2 : 1; rr(x1 + 1.5, py + .5, x2 - x1 - 3, ph - 1, 6); g.stroke(); g.lineWidth = 1;
       g.fillStyle = '#f2edf4'; g.font = '600 11px system-ui, sans-serif'; g.textBaseline = 'top';
-      g.fillText((r.loop ? `loop · take ${r.loop.take + 1} of ${r.loop.n}` : f ? f.name : '') + (r.archived ? ' · archived' : ''), Math.max(x1, 0) + 6, py + 3);
+      g.fillText((r.loop ? `loop · take ${r.loop.take + 1} of ${r.loop.n}${r.loop.partial && r.loop.take === r.loop.n - 1 ? ' (unfinished)' : ''}` : f ? f.name : '') + (r.trashed ? ' · in trash' : r.archived ? ' · archived' : ''), Math.max(x1, 0) + 6, py + 3);
       g.globalAlpha = 1;
       g.strokeStyle = '#3b3042'; g.beginPath(); g.moveTo(0, y + LANE - .5); g.lineTo(W, y + LANE - .5); g.stroke();
     });

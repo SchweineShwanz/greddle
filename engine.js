@@ -11,11 +11,15 @@ const Engine = (() => {
   const CACHE_MAX = 18;            // about 3 minutes of stereo audio in memory at most
   const XF = 256;                  // overlap at the joins between pieces (about 5 ms), crossfaded
 
-  function init(rate) {
-    if (ctx && (!rate || ctx.sampleRate === rate)) return ctx;
+  // buffer size: bigger = more delay but more slack before the phone drops audio
+  const BUFFERS = { 'Large': 0.1, 'Extra large': 0.25, 'Huge': 0.5 };
+  let bufName = (() => { try { return JSON.parse(localStorage.getItem('greddle_buffer')) || 'Large'; } catch (e) { return 'Large'; } })();
+  function init(rate, force) {
+    if (ctx && !force && (!rate || ctx.sampleRate === rate)) return ctx;
+    if (force && !rate && ctx) rate = ctx.sampleRate;
     if (ctx) { closeInput(); try { ctx.close(); } catch (e) {} trackNodes = new Map(); cache.clear(); loading.clear(); }
     // Big, safe buffers on purpose (Greddle philosophy): 0.1 s = "Large".
-    const opts = { latencyHint: 0.1 };
+    const opts = { latencyHint: BUFFERS[bufName] || 0.1 };
     if (rate) opts.sampleRate = rate;
     try { ctx = new AudioContext(opts); } catch (e) { ctx = new AudioContext({ latencyHint: 0.1 }); }
     master = ctx.createGain();
@@ -24,8 +28,8 @@ const Engine = (() => {
     limiter = ctx.createDynamicsCompressor();
     limiter.threshold.value = -1; limiter.knee.value = 0; limiter.ratio.value = 20; limiter.attack.value = 0.001; limiter.release.value = 0.12;
     master.connect(meter); master.connect(limiter); limiter.connect(ctx.destination);
-    clickBus = ctx.createGain(); clickBus.gain.value = 0; clickBus.connect(master);
-    countBus = ctx.createGain(); countBus.gain.value = 0.8; countBus.connect(master);
+    clickBus = ctx.createGain(); clickBus.gain.value = 0; clickBus.connect(ctx.destination); // the click stays out of the mix, its meter and exports
+    countBus = ctx.createGain(); countBus.gain.value = 0.8; countBus.connect(ctx.destination);
     return ctx;
   }
   async function resume() { init(); if (ctx.state !== 'running') await ctx.resume(); }
@@ -183,7 +187,7 @@ const Engine = (() => {
     }
   }
   registerProcessor('greddle-cap', Cap);`;
-  let inp = null, workletCtx = null, onCap = null, inPeak = 0, ringEnd = 0;
+  let inp = null, workletCtx = null, onCap = null, inPeak = 0, ringEnd = 0, gaps = 0, gapFrames = 0, inPeakHold = 0;
   const ring = [];
   async function openInput(deviceId) {
     init(); await resume();
@@ -197,12 +201,13 @@ const Engine = (() => {
     const node = new AudioWorkletNode(ctx, 'greddle-cap', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1], channelCount: 2, channelCountMode: 'explicit' });
     const sink = ctx.createGain(); sink.gain.value = 0; node.connect(sink); sink.connect(ctx.destination);
     const src = ctx.createMediaStreamSource(stream); src.connect(node);
-    ring.length = 0; ringEnd = 0;
+    ring.length = 0; ringEnd = 0; gaps = 0; gapFrames = 0;
     node.port.onmessage = ev => {
       const { f, a, b } = ev.data;
+      if (ringEnd && f > ringEnd) { gaps++; gapFrames += f - ringEnd; } // input that never arrived
       ring.push({ f, a, b }); ringEnd = f + a.length;
       let pk = 0; for (let i = 0; i < a.length; i += 4) { const v = Math.max(Math.abs(a[i]), Math.abs(b[i])); if (v > pk) pk = v; }
-      inPeak = Math.max(pk, inPeak * 0.8);
+      inPeak = Math.max(pk, inPeak * 0.8); if (pk > inPeakHold) inPeakHold = pk;
       const keep = ctx.sampleRate * 40;
       while (ring.length && ring[0].f + ring[0].a.length < ringEnd - keep) ring.shift();
       if (onCap) onCap(f, a, b);
@@ -235,6 +240,8 @@ const Engine = (() => {
   }
   const countClick = (when, accent) => click(when, accent, countBus);
 
-  return { openInput, closeInput, input: () => inp, inputLevel: () => { const v = inPeak; inPeak *= 0.9; return v; }, inputEnd: () => ringEnd, inputRange, onInput: cb => { onCap = cb; }, impulse, countClick,
+  return { buffers: () => Object.keys(BUFFERS), buffer: () => bufName, setBuffer(n) { bufName = n; try { localStorage.setItem('greddle_buffer', JSON.stringify(n)); } catch (e) {} },
+    inputGaps: () => ({ gaps, ms: gapFrames / (ctx ? ctx.sampleRate : 48000) * 1000 }), inputPeakHold: () => { const v = inPeakHold; inPeakHold = 0; return v; },
+    openInput, closeInput, input: () => inp, inputLevel: () => { const v = inPeak; inPeak *= 0.9; return v; }, inputEnd: () => ringEnd, inputRange, onInput: cb => { onCap = cb; }, impulse, countClick,
     init, level, renderStretch, XF: () => XF, resume, rate, now, outLatency, context, setTrack, setMaster, setClick, cached, load, dropFile, playSlice, click, stopAll, decode, createBuffer, renderVarispeed };
 })();

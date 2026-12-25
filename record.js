@@ -10,13 +10,14 @@ const Rec = (() => {
     get(k, d) { try { const v = localStorage.getItem('greddle_' + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
     set(k, v) { try { localStorage.setItem('greddle_' + k, JSON.stringify(v)); } catch (e) {} },
   };
-  const cfg = Object.assign({ dev: '', chans: 'Stereo', count: 1 }, store.get('rec', {}));
+  const cfg = Object.assign({ dev: '', chans: 'Stereo', count: 1, everySession: true }, store.get('rec', {}));
   const saveCfg = () => store.set('rec', cfg);
   // the delay is different every session but stable within one, so it is measured once per session
   let session = { lat: null, label: null };
-  const latKey = label => 'lat_' + label;
+  // saved per input and per buffer size (a bigger buffer means a longer delay)
+  const latKey = label => 'lat_' + label + '|' + Engine.buffer();
   const lat = () => { const i = Engine.input(); return i && session.label === i.label ? session.lat : null; };
-  const savedLat = () => { const i = Engine.input(); return i ? store.get(latKey(i.label), null) : null; };
+  const savedLat = () => { const i = Engine.input(); if (!i) return null; const v = store.get(latKey(i.label), null); return v != null ? v : Engine.buffer() === 'Large' ? store.get('lat_' + i.label, null) : null; };
   const pad2 = n => String(n).padStart(2, '0');
   const stamp = () => { const d = new Date(); return pad2(d.getHours()) + ':' + pad2(d.getMinutes()); };
   let L = null; // the recording in progress
@@ -24,7 +25,7 @@ const Rec = (() => {
   async function ensureInput() {
     const i = Engine.input();
     if (i && !i.ended) return i;
-    try { App.busy(true, 'Opening the input…'); const n = await Engine.openInput(cfg.dev); App.busy(false); return n; }
+    try { App.busy(true, 'Opening the input…'); const n = await Engine.openInput(cfg.dev); App.busy(false); inMeter(); return n; }
     catch (e) { App.busy(false); App.toast('No input: ' + (e.message || e) + '. Allow the microphone for Greddle and plug in your recorder.'); return null; }
   }
 
@@ -34,6 +35,7 @@ const Rec = (() => {
     const inp = await ensureInput(); if (!inp) return;
     let ms = lat();
     // first time this session: measure the timing first; recording starts with the next press
+    if (ms == null && !cfg.everySession && savedLat() != null) { ms = savedLat(); session = { lat: ms, label: inp.label }; App.toast(`Timing: ${ms} ms (last value for this input). Recalibrate in Audio settings if a take is off.`); }
     if (ms == null) { ms = await askTiming(); if (ms != null) App.toast(`Timing set (${ms} ms). Press record when you are ready.`); return; }
     const p = P(), rate = Engine.rate(), s = spb();
     App.halt();
@@ -48,8 +50,9 @@ const Rec = (() => {
     p.recordings.push(rec);
     await App.save();
     const startF = Math.round((when - countDur) * rate) + Lf;
+    const g0 = Engine.inputGaps();
     L = {
-      rec, w, when, rate, chans, Lf, startF, nextF: startF, stopF: Infinity, queue: Promise.resolve(),
+      g0, rec, w, when, rate, chans, Lf, startF, nextF: startF, stopF: Infinity, queue: Promise.resolve(),
       start: startBeat, preroll: countDur, loopOn: p.loop.on, loopLen: p.loop.end - p.loop.start,
       peaks: () => ({ mn: w.mn, mx: w.mx }),
       // where in the file the sound for song beat b of the current pass is
@@ -104,17 +107,39 @@ const Rec = (() => {
       App.setRecording(false); App.busy(false); await App.save(); App.draw(); App.toast('Nothing recorded (stopped during the count-in)');
       return;
     }
-    if (R.loopOn) { const n = Math.floor(el2 / (R.loopLen * s) + 1e-6); if (n >= 1) { rec.loop = { n, take: n - 1, len: R.loopLen }; rec.len = R.loopLen; } }
+    const g1 = Engine.inputGaps(); rec.gaps = { n: g1.gaps - R.g0.gaps, ms: Math.round(g1.ms - R.g0.ms) };
+    if (R.loopOn) {
+      // complete passes, plus the unfinished last one as its own take (if it has at least a beat)
+      const ld = R.loopLen * s, full = Math.floor(el2 / ld + 1e-6), partial = el2 - full * ld >= s;
+      const n = full + (partial ? 1 : 0);
+      if (n >= 1) { rec.loop = { n, take: full > 0 ? full - 1 : 0, len: R.loopLen, partial }; rec.len = R.loopLen; }
+    }
     // whole beats only, so the clip is all sound; the file keeps the rest, so the edge can be pulled out later
     if (!rec.loop) rec.len = Math.max(1, Math.floor(el2 / s + 1e-6));
     rec.status = 'done';
     p.rec.shown = rec.id;
     App.setRecording(false); App.renderHeads(); App.draw();
     await App.save(); App.busy(false);
-    App.toast(rec.loop ? `R${pad2(rec.num)} saved · ${rec.loop.n} take${rec.loop.n > 1 ? 's' : ''}` : `R${pad2(rec.num)} saved`);
+    const gt = rec.gaps.n ? ` · ${rec.gaps.n} input gap${rec.gaps.n > 1 ? 's' : ''} (${rec.gaps.ms} ms missing)` : '';
+    App.toast((rec.loop ? `R${pad2(rec.num)} saved · take ${rec.loop.take + 1} of ${rec.loop.n}` : `R${pad2(rec.num)} saved`) + gt);
   }
   // after a crash or empty battery: keep what was stored
+  // trashed recordings go for good after 7 days, unless a clip in any project still uses their audio
+  async function purge(p) {
+    const old = p.recordings.filter(r => r.trashed && Date.now() - r.trashed > 7 * 864e5);
+    if (!old.length) return;
+    const used = new Set();
+    const all = await DB.allProjects();
+    for (const q of [...all.filter(q => q.id !== p.id), p]) q.tracks.forEach(t => t.clips.forEach(c => used.add(c.file)));
+    for (const r of old) {
+      if (used.has(r.file)) continue;
+      p.recordings = p.recordings.filter(x => x !== r);
+      if (!all.some(q => q.id !== p.id && (q.recordings || []).some(x => x.file === r.file))) await DB.deleteFile(r.file);
+      App.files.delete(r.file);
+    }
+  }
   async function recover(p) {
+    await purge(p);
     for (const r of [...p.recordings]) {
       if (r.status !== 'recording') continue;
       const f = await DB.getFile(r.file);
@@ -137,20 +162,33 @@ const Rec = (() => {
         const c = el('button', { text: 'Cancel' }); c.onclick = () => { close(); resolve(null); };
         d.append(el('h3', { text: 'Timing check for this session' }),
           el('p', { class: 'note', style: 'font-size:14px', text: 'The phone delays sound by a different amount each session. Greddle measures it once: hold your headphones against the mic of your recorder, then tap Calibrate. You hear 8 clicks, about 10 seconds.' }),
-          el('p', { class: 'note', text: 'Input: ' + Engine.input().label }),
+          el('p', { class: 'note', text: 'Input: ' + Engine.input().label + ' · check that the bar moves when you tap the mic' }), levelBar(),
           el('div', { class: 'btnrow' }, c, last != null ? use : null, go));
       });
     });
   }
+  // a level meter for dialogs: thin, like the output meter
+  function levelBar() {
+    const m = el('div', { style: 'height:10px;border-radius:5px;background:#1d1521;overflow:hidden' }, el('div', { style: 'height:100%;width:0;background:#9be39b' }));
+    const fill = m.firstChild;
+    const anim = () => { if (!m.isConnected) return; const v = Engine.inputLevel(), db = v > 0 ? 20 * Math.log10(v) : -60; fill.style.width = Math.max(0, Math.min(100, (db + 48) / 48 * 100)) + '%'; fill.style.background = v > 0.98 ? '#ff5a4e' : db > -6 ? '#ffcf5a' : '#9be39b'; requestAnimationFrame(anim); };
+    requestAnimationFrame(anim);
+    return m;
+  }
   async function calibrate() {
     const inp = await ensureInput(); if (!inp) return null;
     App.halt(); await Engine.resume();
-    App.busy(true, 'Calibrating: listen for 8 clicks…');
-    const rate = Engine.rate(), base = Engine.now() + 0.6, step = 1.2, times = [];
+    const rate = Engine.rate(), base = Engine.now() + 0.8, step = 1.2, times = [];
+    let closeD = null; const prog = el('p', { style: 'font-size:15px;font-weight:600', text: 'Get ready…' });
+    App.dialog((d, close) => { closeD = close; d.append(el('h3', { text: 'Calibrating' }), el('p', { class: 'note', text: 'Hold the headphones against the mic. The bar should jump at every click.' }), levelBar(), prog); });
     for (let i = 0; i < 8; i++) { const t = base + i * step; Engine.impulse(t); times.push(Math.round(t * rate)); }
     const endF = Math.round((base + 8 * step + 0.5) * rate), t0 = Date.now();
-    while (Engine.inputEnd() < endF && Date.now() - t0 < 15000) await sleep(50);
-    App.busy(false);
+    while (Engine.inputEnd() < endF && Date.now() - t0 < 15000) {
+      const k = Math.floor((Engine.now() - base) / step) + 1;
+      prog.textContent = k < 1 ? 'Get ready…' : k > 8 ? 'Measuring…' : `Click ${k} of 8`;
+      await sleep(60);
+    }
+    if (closeD) closeD();
     const win = Math.round(1.1 * rate), offs = [];
     for (const f of times) {
       const [a, b] = Engine.inputRange(f, win);
@@ -162,8 +200,17 @@ const Rec = (() => {
     if (offs.length < 5) { App.toast(`Calibration failed: ${offs.length} of 8 clicks heard. Hold the headphones closer to the mic or turn up the volume, then try again.`); return null; }
     offs.sort((x, y) => x - y);
     const med = offs[offs.length >> 1], spread = (offs[offs.length - 2] - offs[1]) / rate * 1000, ms = Math.round(med / rate * 10000) / 10;
+    if (spread > 3) {
+      // a high spread means the clicks didn't arrive steadily: better measure again
+      const redo = await new Promise(res => App.dialog((d, close) => {
+        const r = el('button', { class: 'primary', text: 'Measure again' }); r.onclick = () => { close(); res(true); };
+        const k = el('button', { text: `Keep ${ms} ms` }); k.onclick = () => { close(); res(false); };
+        d.append(el('h3', { text: 'Not a steady measurement' }), el('p', { class: 'note', style: 'font-size:14px', text: `The clicks came in ${spread.toFixed(1)} ms apart from each other (a good result is under 3 ms). Measuring again usually helps.` }), el('div', { class: 'btnrow' }, k, r));
+      }));
+      if (redo) return calibrate();
+    }
     session = { lat: ms, label: inp.label }; store.set(latKey(inp.label), ms);
-    App.toast(`Timing: ${ms} ms (spread ${spread.toFixed(1)} ms, ${offs.length}/8 clicks)` + (spread > 3 ? '. The spread is high, maybe try again.' : ''));
+    App.toast(`Timing: ${ms} ms (spread ${spread.toFixed(1)} ms, ${offs.length}/8 clicks)`);
     return ms;
   }
   function typeTiming(after) {
@@ -189,7 +236,7 @@ const Rec = (() => {
       sel.value = cfg.dev && devs.some(x => x.deviceId === cfg.dev) ? cfg.dev : '';
       sel.onchange = async () => { cfg.dev = sel.value; saveCfg(); Engine.closeInput(); await ensureInput(); paint(); };
       const body = el('div', { style: 'display:flex;flex-direction:column;gap:4px' });
-      const meter = el('div', { style: 'height:10px;border-radius:5px;background:#1d1521;overflow:hidden' }, el('div', { style: 'height:100%;width:0;background:#9be39b' }));
+      const meter = levelBar();
       const paint = () => {
         body.innerHTML = '';
         const i = Engine.input(), cur = lat(), last = savedLat();
@@ -201,17 +248,45 @@ const Rec = (() => {
           el('div', { class: 'row' }, el('span', { style: 'width:90px', text: 'Count-in' }), seg([[0, 'Off'], [1, '1 bar'], [2, '2 bars']], cfg.count, v => { cfg.count = v; saveCfg(); paint(); })),
           el('div', { class: 'row' }, el('span', { style: 'width:90px', text: 'Timing' }),
             el('span', { style: 'flex:1;font-size:13px', text: cur != null ? `${cur} ms · measured this session` : `not measured this session${last != null ? ' · last ' + last + ' ms' : ''}` }), typ, cal),
-          el('div', { class: 'row' }, el('span', { style: 'width:90px', text: 'Input level' }), el('div', { style: 'flex:1' }, meter)));
+          el('div', { class: 'row' }, el('span', { style: 'width:90px', text: 'Every session' }), seg([[true, 'Check timing'], [false, 'Use last value']], cfg.everySession, v => { cfg.everySession = v; saveCfg(); paint(); })),
+          el('div', { class: 'row' }, el('span', { style: 'width:90px', text: 'Buffer' }), seg(Engine.buffers().map(n => [n, n]), Engine.buffer(), async v => {
+            if (v === Engine.buffer()) return;
+            if (L) await stop();
+            Engine.setBuffer(v); session = { lat: null, label: null }; App.audioRestart(); await ensureInput(); paint();
+            App.toast(`Buffer: ${v}. The delay changed, so calibrate again before recording.`);
+          })),
+          el('div', { class: 'row' }, el('span', { style: 'width:90px', text: 'Input level' }), el('div', { style: 'flex:1' }, meter)),
+          el('p', { class: 'note', style: 'margin:0', text: diag() }));
       };
       paint();
       const rc = el('button', { text: 'Reconnect input' }); rc.onclick = async () => { await reconnect(); paint(); };
       const ok = el('button', { class: 'primary', text: 'Done' }); ok.onclick = close;
       d.append(el('h3', { text: 'Recording settings' }), body,
         el('p', { class: 'note', text: 'You hear yourself through your recording device. Greddle doesn’t play the input back.' }), el('div', { class: 'btnrow' }, rc, ok));
-      const fill = meter.firstChild;
-      const anim = () => { if (!meter.isConnected) return; const v = Engine.inputLevel(), db = v > 0 ? 20 * Math.log10(v) : -60; fill.style.width = Math.max(0, Math.min(100, (db + 48) / 48 * 100)) + '%'; fill.style.background = v > 0.98 ? '#ff5a4e' : db > -6 ? '#ffcf5a' : '#9be39b'; requestAnimationFrame(anim); };
-      requestAnimationFrame(anim);
     });
+  }
+  function diag() {
+    const g = Engine.inputGaps(), ctx = Engine.context();
+    const last = [...P().recordings].reverse().find(r => r.gaps);
+    return `Diagnostics · input gaps this session: ${g.gaps}${g.gaps ? ` (${Math.round(g.ms)} ms missing)` : ''} · last take: ${last ? `${last.gaps.n} gaps` : '–'} · ${ctx ? Math.round(ctx.sampleRate / 100) / 10 + ' kHz, output delay ' + Math.round(Engine.outLatency() * 1000) + ' ms' : ''}`;
+  }
+  // thin input meter along the left edge of the track field, with its own clip light
+  let inRun = false, inDisp = 0;
+  function inMeter() {
+    if (inRun) return; inRun = true;
+    const box = $('inMeter'), fill = $('inFill');
+    const step = () => {
+      const i = Engine.input();
+      if (!i) { box.classList.add('hidden'); inRun = false; return; }
+      box.classList.remove('hidden');
+      const v = Engine.inputPeakHold(); inDisp = Math.max(v, inDisp * 0.88);
+      const db = inDisp > 0 ? 20 * Math.log10(inDisp) : -60;
+      fill.style.height = Math.max(0, Math.min(100, (db + 48) / 48 * 100)) + '%';
+      fill.style.background = inDisp > 0.98 ? '#ff5a4e' : db > -6 ? '#ffcf5a' : '#9be39b';
+      if (v > 0.98) $('inClip').classList.remove('hidden');
+      requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
   }
   async function reconnect(quiet) {
     if (L) await stop();

@@ -1,6 +1,6 @@
 // Greddle - arrangement screen, transport, projects, tags, quick import.
 'use strict';
-const VERSION = 'v0.4';
+const VERSION = 'v0.4.1';
 const $ = id => document.getElementById(id);
 const COLORS = ['#7fd4e0', '#c3adff', '#ffad73', '#9be39b', '#ff8a80', '#f2c94c', '#f28ad0', '#a0b4ff'];
 const DEFAULT_COLOR = '#b8aec0';
@@ -302,7 +302,7 @@ const App = (() => {
     if (peak > 1.0001) { hold = performance.now() + 1500; $('clipLed').classList.remove('hidden'); }
     fill.style.background = performance.now() < hold ? '#ff5a4e' : db > -6 ? '#ffcf5a' : '#9be39b';
   }
-  const clearClipLed = () => $('clipLed').classList.add('hidden');
+  const clearClipLed = () => { $('clipLed').classList.add('hidden'); $('inClip').classList.add('hidden'); };
   let touching = false;
   function follow() {
     if (touching) return;
@@ -312,6 +312,7 @@ const App = (() => {
   function draw() {
     if (!P) return;
     const W = V.w, H = V.h;
+    overlays();
     g.setTransform(V.dpr, 0, 0, V.dpr, 0, 0);
     g.fillStyle = '#17111a'; g.fillRect(0, 0, W, H);
     const b0 = xToBeat(0), b1 = xToBeat(W), unit = gridUnit(), top = lanesTop();
@@ -710,7 +711,12 @@ const App = (() => {
     const b = xToBeat(x), inLoop = b >= P.loop.start && b < P.loop.end;
     clearTimeout(tapTimer);
     if (isDouble('ruler', x, 0) && inLoop) { P.sel = { a: P.loop.start, b: P.loop.end }; P.marker = P.sel.a; draw(); dirty(); return; }
-    tapTimer = setTimeout(() => { P.marker = snap(b); P.sel = null; if (!T.playing) T.paused = false; draw(); dirty(); }, DOUBLE_MS);
+    tapTimer = setTimeout(() => {
+      P.marker = snap(b); P.sel = null; if (!T.playing) T.paused = false;
+      // while playing: jump there (with the loop on, only inside the loop)
+      if (T.playing && !Rec.live() && (!P.loop.on || (P.marker >= P.loop.start && P.marker < P.loop.end))) { halt(); play(P.marker); }
+      draw(); dirty();
+    }, DOUBLE_MS);
   }
   function hitClip(x, y) {
     const top = lanesTop(); if (y < top) return null;
@@ -965,20 +971,62 @@ const App = (() => {
     showPop(px, fy - 30, W);
   }
 
+  // ---------- things drawn over the field: scroll indicator, Place arrow ----------
+  function overlays() {
+    const si = $('scrollInd'), th = $('scrollThumb'), cvr = cv.getBoundingClientRect(), mr = $('main').getBoundingClientRect();
+    const total = (P.tracks.length + 1) * V.trackH, vis = lanesH();
+    if (total > vis + 4) {
+      si.classList.remove('hidden');
+      si.style.top = (cvr.top - mr.top + lanesTop()) + 'px'; si.style.height = vis + 'px';
+      const h = Math.max(16, vis * vis / total);
+      th.style.height = h + 'px'; th.style.top = (V.sy / Math.max(1, total - vis) * (vis - h)) + 'px';
+    } else si.classList.add('hidden');
+    const rp = $('rPlace'), sr = shownRec();
+    rp.classList.toggle('hidden', !sr || !!Rec.live());
+    rp.style.top = (RULER_H + (R_H - 34) / 2) + 'px';
+    const im = $('inMeter'); im.style.top = lanesTop() + 'px';
+    $('inClip').style.top = (lanesTop() + 4) + 'px';
+  }
+  // after a new buffer size: a fresh audio context with everything set up again
+  function audioRestart() {
+    halt(); T.paused = false;
+    Engine.init(P.rate, true);
+    applyAll(); Engine.setMaster(fromPos(+$('mMaster').value)); Engine.setClick(clickOn ? +$('mClickVol').value : 0);
+    updateBar(); draw();
+  }
+  // Android drops fullscreen when you leave the app; a web app may only ask again on a tap
+  let wantFS = false;
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') wantFS = true; });
+  document.addEventListener('pointerdown', () => {
+    if (!wantFS) return; wantFS = false;
+    const de = document.documentElement;
+    if (!document.fullscreenElement && de.requestFullscreen && window.innerHeight < screen.height - 8 && window.innerWidth >= window.innerHeight) de.requestFullscreen({ navigationUI: 'hide' }).then(() => setTimeout(refresh, 300)).catch(() => {});
+  }, true);
+
   // ---------- recording track menu ----------
   function recMenu(x, y) {
     if (popOpenFor('rec')) { closePop(); return; }
     closePop(); popOwner = 'rec'; popAt = performance.now();
     const r = shownRec();
     const b = (txt, ok, fn) => { const e = el('button', { text: txt }); if (!ok) e.disabled = true; e.onclick = () => { if (ok && performance.now() - popAt > 350) { closePop(); fn(); } }; return e; };
-    pop.append(el('div', { class: 'thead' }, el('span', { class: 'tn', style: 'color:' + REC_COLOR, text: r ? recName(r) + (r.loop ? ` · take ${r.loop.take + 1}/${r.loop.n}` : '') : 'R · Recording track' })));
+    const gear = el('button', { class: 'pen', 'aria-label': 'Audio settings', html: '<svg viewBox="0 0 18 18" style="width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.5"><circle cx="9" cy="9" r="2.6"/><path d="M9 1.8v2.4M9 13.8v2.4M1.8 9h2.4M13.8 9h2.4M3.9 3.9l1.7 1.7M12.4 12.4l1.7 1.7M3.9 14.1l1.7-1.7M12.4 5.6l1.7-1.7"/></svg>' });
+    gear.onclick = () => { closePop(); Rec.settings(); };
+    const bin = el('button', { class: 'pen', style: 'color:#ff8a80;border-color:#ff8a8055', 'aria-label': 'Move this recording to the trash', html: '<svg viewBox="0 0 18 18" style="width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.5"><path d="M3.5 5h11M7 5V3h4v2M5 5l.8 10h6.4L13 5M7.5 8v5M10.5 8v5"/></svg>' });
+    bin.onclick = () => { if (!r) return; closePop(); trashRec(r); };
+    if (!r) bin.disabled = true;
+    pop.append(el('div', { class: 'thead' }, el('span', { class: 'tn', style: 'color:' + REC_COLOR, text: r ? recName(r) + (r.loop ? ` · take ${r.loop.take + 1}/${r.loop.n}` : '') : 'R · Recording track' }), bin, gear));
     if (r) pop.append(fader('Volume', r.vol ?? 1, v => { r.vol = v; applyRec(); dirty(); }));
-    pop.append(el('div', { class: 'grid2' },
-      b('Select recording…', P.recordings.length > 0, () => Recs.open()),
-      b('Place on track', !!r, () => placeRec(r)),
-      b('Recording settings…', true, () => Rec.settings()),
-      b('Reconnect input', true, () => Rec.reconnect())));
+    const place = el('button', { class: 'danger', style: 'min-height:48px;font-size:16px', text: '↓  Place on track' });
+    if (!r) place.disabled = true;
+    place.onclick = () => { if (r && performance.now() - popAt > 350) { closePop(); placeRec(r); } };
+    pop.append(place, b('Select recording…', P.recordings.length > 0, () => Recs.open()));
     showPop(x, y, 330);
+  }
+  function trashRec(r) {
+    r.trashed = Date.now();
+    if (P.rec.shown === r.id) { const n = P.recordings.filter(x => !x.archived && !x.trashed && x.status !== 'recording').sort((a, b) => b.created - a.created)[0]; P.rec.shown = n ? n.id : null; }
+    recT = null; applyAll(); renderHeads(); draw(); dirty();
+    toast(`${label(r)} moved to the trash. Restore it within 7 days from Select recording → Tag → show archived.`);
   }
   // put (part of) a recording's take onto a new track, at the time it was recorded
   function placeRec(r, sel) {
@@ -989,6 +1037,8 @@ const App = (() => {
     remember();
     const f = files.get(r.file);
     const t = newTrack(r.name || label(r), r.tag);
+    P.tracks.splice(P.tracks.indexOf(t), 1); P.tracks.unshift(t); // recordings land on top, right under R
+    t.ms = P.rec.ms;
     t.clips.push({ ...c, id: P.nextClip++, start: a, len: b - a, offset: c.offset + (a - c.start) * spb() });
     afterEdit(); toast(`${label(r)} placed on ${label(t)}`);
     return t;
@@ -1188,6 +1238,8 @@ const App = (() => {
   $('mBars').onclick = () => { $('menu').classList.add('hidden'); barsDialog(); };
   $('rDrop').onclick = () => { const r = $('rDrop').getBoundingClientRect(); recMenu(r.right + 4, r.top); };
   $('rNum').onclick = () => Recs.open();
+  $('rPlace').onclick = () => { const r = shownRec(); if (r && !Rec.live()) placeRec(r); };
+  $('mAudio').onclick = () => { $('menu').classList.add('hidden'); Rec.settings(); };
   $('rMs').onclick = () => { remember(); P.rec.ms = P.rec.ms === '' ? 'm' : P.rec.ms === 'm' ? 's' : ''; recT = null; applyAll(); renderHeads(); draw(); dirty(); };
   $('bMenu').onclick = async () => {
     if (Rec.live()) await Rec.stop();
@@ -1265,7 +1317,7 @@ const App = (() => {
   }
   start().catch(e => { busy(false); toast('Start failed: ' + e.message); console.error(e); });
 
-  return { pause: () => pause(), tagOf, recClip, shownRec, recName, recLoopLen, placeRec, applyAll, play, stop, halt, currentBeat, snap, startPoint, setRecording: on => { recording = on; recT = null; applyAll(); }, setSongGain: v => { songGain = v; applyAll(); }, draw: () => draw(), renderHeads: () => renderHeads(), updateBar: () => updateBar(), loop: () => loop(), renameTagDialog, REC_COLOR, newTrack,
+  return { audioRestart, trashRec, toggleClick: () => $('bClick').onclick(), clickOn: () => clickOn, pause: () => pause(), tagOf, recClip, shownRec, recName, recLoopLen, placeRec, applyAll, play, stop, halt, currentBeat, snap, startPoint, setRecording: on => { recording = on; recT = null; applyAll(); }, setSongGain: v => { songGain = v; applyAll(); }, draw: () => draw(), renderHeads: () => renderHeads(), updateBar: () => updateBar(), loop: () => loop(), renameTagDialog, REC_COLOR, newTrack,
     remember, afterEdit, renderClip, clearRegion, envSlice, envAt, fader, volPos, fromPos, dbFmt, label, colorOf, repeatBtn, segBtns, gridMenu, gridName, barsTxt, _pieces: (a, b) => pieces(a, b).map(q => ({ t: q.t.name, i: q.i, within: q.within, n: q.n, beat: q.beat })), get P() { return P; }, V, T, files, toast, busy, placeImported, el, dialog, confirmDialog, textInput, spb: () => spb(), save, dirty };
 })();
 window.Greddle = App;

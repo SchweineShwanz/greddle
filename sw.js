@@ -1,6 +1,6 @@
 // Keeps a copy of Greddle on the phone so it works offline.
 // Always asks for the newest version first when online.
-const VERSION = 'greddle-v0.4';
+const VERSION = 'greddle-v0.4.1';
 const FILES = ['./', './index.html', './app.css', './db.js', './engine.js', './media.js', './soundtouch.js', './app.js', './advimport.js', './editclip.js', './record.js', './recordings.js', './manifest.webmanifest', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', e => {
