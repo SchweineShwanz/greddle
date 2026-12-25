@@ -84,7 +84,7 @@ const EditClip = (() => {
     r1.append(E.gridBtn, E.modeSeg, warp, align, norm, rst);
     const r2 = el('div', { class: 'irow w' });
     E.playBtn = ibtn(ICON.play, '', 'Play the clip as a loop', () => E.player ? stopPlay() : startPlay());
-    E.vol = App.fader('Clip vol', E.w.gain, v => { E.w.gain = v; changed(); });
+    E.vol = App.fader('Clip vol', E.w.gain, v => { E.w.gain = v; changed(); }, null, 24);
     E.vol.className = 'sl2';
     E.info = el('span', { class: 'info', text: 'Snaps to the chosen grid.' });
     r2.append(E.playBtn, E.vol, E.info, E.modeBox);
@@ -272,7 +272,7 @@ const EditClip = (() => {
     if (pk < 1e-5) { App.toast('This clip is silent'); return; }
     const gn = Math.min(16, 0.999 / pk);
     E.vol.setGain(gn);
-    App.toast('Normalized: clip volume ' + App.dbFmt(gn) + ' (peak at 0 dB)');
+    App.toast('Normalized: clip volume ' + App.dbFmt(gn));
   }
 
   // ---------- playing the clip ----------

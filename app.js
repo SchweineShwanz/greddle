@@ -1,6 +1,6 @@
 // Greddle - arrangement screen, transport, projects, tags, quick import.
 'use strict';
-const VERSION = 'v0.3.1';
+const VERSION = 'v0.3.2';
 const $ = id => document.getElementById(id);
 const COLORS = ['#7fd4e0', '#c3adff', '#ffad73', '#9be39b', '#ff8a80', '#f2c94c', '#f28ad0', '#a0b4ff'];
 const DEFAULT_COLOR = '#b8aec0';
@@ -703,24 +703,25 @@ const App = (() => {
   }, { passive: false });
 
   // ---------- volume: fader scale in dB (fine steps around 0 dB), tap the number to type ----------
-  const posToDb = p => p <= 0.004 ? -Infinity : p >= 0.5 ? (p - 0.75) * 24 : -6 - (0.5 - p) / 0.5 * 54;
-  const dbToPos = d => d === -Infinity || d <= -60 ? 0 : d >= -6 ? Math.min(1, d / 24 + 0.75) : 0.5 - (-6 - d) / 54 * 0.5;
-  const fromPos = p => { const d = posToDb(p); return d === -Infinity ? 0 : Math.pow(10, d / 20); };
-  const volPos = gn => gn <= 0.001 ? 0 : dbToPos(20 * Math.log10(gn));
-  function fader(lbl, gain, on, onStart) {
+  // top of the fader = max dB (+6 for tracks, +24 for Edit clip); 0 dB always sits at 3/4
+  const posToDb = (p, mx = 6) => p <= 0.004 ? -Infinity : p >= 0.75 ? (p - 0.75) / 0.25 * mx : p >= 0.5 ? (p - 0.75) * 24 : -6 - (0.5 - p) / 0.5 * 54;
+  const dbToPos = (d, mx = 6) => d === -Infinity || d <= -60 ? 0 : d >= 0 ? Math.min(1, 0.75 + d / mx * 0.25) : d >= -6 ? d / 24 + 0.75 : 0.5 - (-6 - d) / 54 * 0.5;
+  const fromPos = (p, mx) => { const d = posToDb(p, mx); return d === -Infinity ? 0 : Math.pow(10, d / 20); };
+  const volPos = (gn, mx) => gn <= 0.001 ? 0 : dbToPos(20 * Math.log10(gn), mx);
+  function fader(lbl, gain, on, onStart, mx = 6) {
     const r = el('div', { class: 'row' });
-    const inp = el('input', { type: 'range', min: 0, max: 1, step: 0.001, value: volPos(gain) });
+    const inp = el('input', { type: 'range', min: 0, max: 1, step: 0.001, value: volPos(gain, mx) });
     const v = el('button', { class: 'val tap', 'aria-label': lbl + ': type a value', text: dbFmt(gain) });
-    const set = gn => { inp.value = volPos(gn); v.textContent = dbFmt(gn); on(gn); };
-    inp.oninput = () => { const gn = fromPos(+inp.value); v.textContent = dbFmt(gn); on(gn); };
+    const set = gn => { inp.value = volPos(gn, mx); v.textContent = dbFmt(gn); on(gn); };
+    inp.oninput = () => { const gn = fromPos(+inp.value, mx); v.textContent = dbFmt(gn); on(gn); };
     let lastDown = 0;
     inp.addEventListener('pointerdown', () => { if (onStart) onStart(); const n = performance.now(); if (n - lastDown < 320) setTimeout(() => set(1), 0); lastDown = n; });
-    v.onclick = () => { if (onStart) onStart(); dbDialog(lbl, fromPos(+inp.value), set); };
+    v.onclick = () => { if (onStart) onStart(); dbDialog(lbl, fromPos(+inp.value, mx), set, mx); };
     r.append(el('span', { class: 'lbl', text: lbl }), inp, v);
     r.setGain = set;
     return r;
   }
-  function dbDialog(title, gain, onSet) {
+  function dbDialog(title, gain, onSet, mx = 6) {
     dialog((d, close) => {
       const cur = gain <= 0.001 ? '' : (20 * Math.log10(gain)).toFixed(1);
       const i = el('input', { type: 'text', inputmode: 'decimal', value: cur, style: 'font-size:20px;font-weight:700;text-align:center' });
@@ -730,7 +731,7 @@ const App = (() => {
         const t = i.value.trim().replace(',', '.').replace('−', '-');
         let gn;
         if (!t || /inf/i.test(t)) gn = 0;
-        else { const n = parseFloat(t); if (!isFinite(n)) { i.focus(); return; } gn = Math.pow(10, Math.min(6, Math.max(-60, n)) / 20); }
+        else { const n = parseFloat(t); if (!isFinite(n)) { i.focus(); return; } gn = Math.pow(10, Math.min(mx, Math.max(-60, n)) / 20); }
         close(); onSet(gn);
       };
       ok.onclick = apply;
@@ -740,7 +741,7 @@ const App = (() => {
       const inf = el('button', { class: 'c', text: '−∞' }); inf.onclick = () => { close(); onSet(0); };
       const c = el('button', { text: 'Cancel' }); c.onclick = close;
       d.append(el('h3', { text: title + ' in dB' }), el('div', { style: 'display:flex;gap:8px;align-items:center' }, sign, i, inf),
-        el('p', { class: 'note', text: '0 dB = unchanged. Highest is +6 dB.' }), el('div', { class: 'btnrow' }, c, ok));
+        el('p', { class: 'note', text: `0 dB = unchanged. Highest is +${mx} dB.` }), el('div', { class: 'btnrow' }, c, ok));
       setTimeout(() => i.focus(), 60);
     });
   }
@@ -892,7 +893,7 @@ const App = (() => {
     const done = msg => { closePop(); selClip = null; afterEdit(); if (msg) toast(msg); };
     const b = (txt, ok, fn) => { const e = el('button', { text: txt }); if (!ok) e.disabled = true; e.onclick = () => { if (ok && performance.now() - popAt > 350) fn(); }; return e; };
     const at = P.sel ? P.sel.a : P.marker;
-    const inSel = P.sel ? P.tracks.some(tt => tt.clips.some(k => cEnd(k) > P.sel.a + 1e-6 && k.start < P.sel.b - 1e-6 && (k.start < P.sel.a - 1e-6 || cEnd(k) > P.sel.b + 1e-6))) : false;
+    const keepOk = !!(t && P.sel && t.clips.some(k => k.start < P.sel.a - 1e-6 || cEnd(k) > P.sel.b + 1e-6));
     const canSlice = c && P.marker > c.start + 1e-6 && P.marker < cEnd(c) - 1e-6;
     const joinT = t && P.sel && clipsIn(t, P.sel.a, P.sel.b).length > 1;
     const grid = el('div', { class: 'grid2' },
@@ -908,10 +909,10 @@ const App = (() => {
         for (let s0 = A; s0 < B - 1e-6; s0 += clip.len) for (const k of clip.clips) { const part = sliceClip({ ...k, start: k.start + s0 }, s0, Math.min(B, s0 + clip.len)); if (part) tt.clips.push(part); }
         tt.clips.sort(byStart); done(`Filled ${barsTxt(A, B)}`);
       }),
-      b('Keep selection only', inSel, () => {
+      b('Keep selection only', keepOk, () => {
         remember(); const A = P.sel.a, B = P.sel.b;
-        for (const tt of P.tracks) tt.clips = tt.clips.map(k => cEnd(k) > A + 1e-6 && k.start < B - 1e-6 ? sliceClip(k, A, B) : k).filter(Boolean);
-        done('Clips in the selection trimmed to it');
+        t.clips = t.clips.map(k => sliceClip(k, A, B)).filter(Boolean);
+        done(`${label(t)}: only ${barsTxt(A, B)} kept`);
       }),
       b('Join clips', !!joinT, () => { closePop(); joinClips(t, P.sel.a, P.sel.b); }),
       b('Edit clip…', !!c, () => { closePop(); EditClip.open(t, c); }));
