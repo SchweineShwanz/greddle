@@ -32,8 +32,14 @@ const Media = (() => {
       await DB.putChunk(this.f.id, this.f.chunks, data);
       this.f.chunks++; this.f.length += this.fill; this.fill = 0;
     }
+    // for recordings: store what we have so far, so a crash or empty battery loses at most the last piece
+    async checkpoint() {
+      const f = { ...this.f, peaks: { mn: Float32Array.from(this.mn), mx: Float32Array.from(this.mx) }, partial: true };
+      await DB.putFile(f);
+    }
     async finish() {
       await this.flush();
+      delete this.f.partial;
       if (this.pc) { this.mn.push(this.plo); this.mx.push(this.phi); }
       this.f.peaks = { mn: Float32Array.from(this.mn), mx: Float32Array.from(this.mx) };
       await DB.putFile(this.f);

@@ -1,6 +1,6 @@
 // Greddle - arrangement screen, transport, projects, tags, quick import.
 'use strict';
-const VERSION = 'v0.3.2';
+const VERSION = 'v0.4';
 const $ = id => document.getElementById(id);
 const COLORS = ['#7fd4e0', '#c3adff', '#ffad73', '#9be39b', '#ff8a80', '#f2c94c', '#f28ad0', '#a0b4ff'];
 const DEFAULT_COLOR = '#b8aec0';
@@ -15,7 +15,8 @@ const App = (() => {
 
   // ---------- helpers ----------
   const tagOf = t => P.tags.find(x => x.id === t.tag) || null;
-  const colorOf = t => (tagOf(t) || { color: DEFAULT_COLOR }).color;
+  const REC_COLOR = '#ff8a80';
+  const colorOf = t => t.id === 'R' ? REC_COLOR : (tagOf(t) || { color: DEFAULT_COLOR }).color;
   const label = t => t.kind + String(t.num).padStart(2, '0');
   let toastT = 0;
   function toast(msg) { const el = $('toast'); el.textContent = msg; el.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => el.classList.remove('on'), 2400); }
@@ -46,7 +47,7 @@ const App = (() => {
   // ---------- project ----------
   function newProjectData(name, bpm, bpb, rate) {
     return { id: Media.uid('p'), name, bpm, bpb, rate, created: Date.now(), modified: Date.now(), tracks: [], tags: [], songStart: 0, marker: 0,
-      loop: { on: false, start: 0, end: bpb * 4 }, sel: null, grid: 'flex', nextTrack: 1, nextClip: 1, view: null };
+      loop: { on: false, start: 0, end: bpb * 4 }, sel: null, grid: 'flex', nextTrack: 1, nextClip: 1, view: null, recordings: [], nextRec: 1, rec: { shown: null, ms: '' } };
   }
   async function openProject(p) {
     halt(); T.paused = false;
@@ -56,6 +57,11 @@ const App = (() => {
     p.tracks.forEach(t => t.clips.forEach(c => ids.add(c.file)));
     for (const id of ids) { const f = await DB.getFile(id); if (f) files.set(id, f); }
     P = p;
+    if (!P.recordings) P.recordings = [];
+    if (!P.nextRec) P.nextRec = 1;
+    if (!P.rec) P.rec = { shown: null, ms: '' };
+    for (const r of P.recordings) if (!files.has(r.file)) { const f = await DB.getFile(r.file); if (f) files.set(r.file, f); }
+    await Rec.recover(P);
     if (P.view) Object.assign(V, P.view);
     selClip = null; selTrack = null; undoS.length = 0; redoS.length = 0; updateUndo();
     try { localStorage.setItem('greddle_last', P.id); } catch (e) {}
@@ -150,9 +156,23 @@ const App = (() => {
   function fit(a, b) { if (b <= a) return; V.ppb = Math.min(400, Math.max(0.6, (V.w - 40) / (b - a))); V.sx = a * V.ppb - 20; clampScroll(); renderHeads(); draw(); dirty(); }
 
   // ---------- mute / solo ----------
-  const anySolo = () => P.tracks.some(t => t.ms === 's');
-  function applyTrack(t) { const audible = t.ms === 'm' ? false : (anySolo() ? t.ms === 's' : true); Engine.setTrack(t.id, audible ? t.vol : 0, t.pan); }
-  const applyAll = () => P.tracks.forEach(applyTrack);
+  const anySolo = () => P.tracks.some(t => t.ms === 's') || P.rec.ms === 's';
+  let songGain = 1, recording = false;
+  function applyTrack(t) { const audible = t.ms === 'm' ? false : (anySolo() ? t.ms === 's' : true); Engine.setTrack(t.id, audible ? t.vol * songGain : 0, t.pan); }
+  function applyRec() { const r = shownRec(), audible = !recording && r && P.rec.ms !== 'm' && (!anySolo() || P.rec.ms === 's'); Engine.setTrack('R', audible ? r.vol ?? 1 : 0, 0); }
+  const applyAll = () => { P.tracks.forEach(applyTrack); applyRec(); };
+  // the recording track: shows (and plays) one recording, by default the newest
+  const shownRec = () => P && P.recordings.find(r => r.id === P.rec.shown && r.status !== 'recording') || null;
+  const recLoopLen = r => r.loop ? r.loop.len : r.len;
+  const recClip = r => ({ id: 'r' + r.id + ':' + (r.loop ? r.loop.take : 0), file: r.file, start: r.start, len: recLoopLen(r), offset: r.offset + (r.loop ? r.loop.take * r.loop.len * spb() : 0), gain: 1, env: null, mute: false });
+  let recT = null;
+  function recTrack() {
+    const r = shownRec(); if (!r || recording) return null;
+    const c = recClip(r);
+    if (!recT || recT.clips[0].id !== c.id || recT.clips[0].start !== c.start) recT = { id: 'R', name: 'R', ms: P.rec.ms, clips: [c] };
+    return recT;
+  }
+  const playTracks = () => { const r = recTrack(); return r ? [...P.tracks, r] : P.tracks; };
 
   // ---------- transport: schedules a little ahead, loads audio pieces just in time ----------
   const T = { playing: false, paused: false, pos: 0, passes: [], sources: [], tick: 0 };
@@ -173,7 +193,7 @@ const App = (() => {
   // the pieces of audio needed for beats a..b of one pass
   function pieces(a, b) {
     const out = [], s = spb();
-    for (const t of P.tracks) for (const c of t.clips) {
+    for (const t of playTracks()) for (const c of t.clips) {
       const x = Math.max(a, c.start), y = Math.min(b, c.start + c.len);
       if (y <= x || c.mute) continue;
       const f = files.get(c.file); if (!f) continue;
@@ -231,16 +251,16 @@ const App = (() => {
       if (b > a) for (const q of pieces(a, b)) if (!Engine.cached(q.f, q.i)) Engine.load(q.f, q.i);
     }
   }
-  async function play() {
+  async function play(fromBeat, at) {
     await Engine.resume();
-    let from = T.paused ? T.pos : startPoint();
+    let from = fromBeat != null ? fromBeat : T.paused ? T.pos : startPoint();
     if (P.loop.on && (from < P.loop.start || from >= P.loop.end)) from = P.loop.start;
     // load the first few seconds before starting
     const end = Math.min(passEnd(from), from + 4 / spb());
     await Promise.all(pieces(from, end).map(q => Engine.load(q.f, q.i)));
     halt();
     T.playing = true; T.paused = false; T.passes = []; T.sources = [];
-    addPass(from, Engine.now() + 0.1);
+    addPass(from, at != null ? at : Engine.now() + 0.1);
     tick(); T.tick = setInterval(tick, 50);
     updateBar(); loop();
   }
@@ -304,8 +324,7 @@ const App = (() => {
     }
     g.strokeStyle = '#3b3042'; g.beginPath(); g.moveTo(0, top - 0.5); g.lineTo(W, top - 0.5); g.stroke();
     g.restore();
-    g.fillStyle = '#8a7e91'; g.font = '12px system-ui, sans-serif'; g.textBaseline = 'middle';
-    g.fillText('Recording comes in v0.4', 10, RULER_H + R_H / 2);
+    drawRecLane(W);
     g.save(); g.beginPath(); g.rect(0, top, W, H - top); g.clip();
     P.tracks.forEach((t, i) => {
       const y = top + i * V.trackH - V.sy;
@@ -328,10 +347,32 @@ const App = (() => {
     const x = beatToX(currentBeat());
     g.fillStyle = T.playing ? '#f2edf4' : 'rgba(242,237,244,.75)'; g.fillRect(Math.round(x) - 1, 0, 2, H);
   }
-  function drawClip(t, c, y) {
+  function drawRecLane(W) {
+    const y = RULER_H, live = Rec.live();
+    g.save(); g.beginPath(); g.rect(0, y, W, R_H); g.clip();
+    if (live) {
+      const x1 = beatToX(live.start), x2 = beatToX(Math.max(live.start, currentBeat()));
+      g.fillStyle = 'rgba(255,90,78,.25)'; roundRect(x1 + 1, y + 5, Math.max(4, x2 - x1 - 2), R_H - 10, 6); g.fill();
+      const pk = live.peaks(), s = spb(), rate = Engine.rate(), mid = y + R_H / 2 + 5, amp = (R_H - 22) / 2;
+      g.fillStyle = '#ff5a4e';
+      for (let x = Math.max(0, Math.floor(x1)); x < Math.min(W, x2); x++) {
+        const i = Math.floor(live.timeAt(xToBeat(x)) * rate / Media.PEAK);
+        if (i >= 0 && i < pk.mx.length) { const v = Math.max(pk.mx[i], -pk.mn[i]); g.fillRect(x, mid - v * amp, 1, Math.max(1, 2 * v * amp)); }
+      }
+      g.fillStyle = '#ffd6d2'; g.font = '700 11px system-ui, sans-serif'; g.textBaseline = 'top';
+      g.fillText('● ' + live.label, Math.max(x1, 0) + 6, y + 8);
+    } else {
+      const r = shownRec();
+      if (r) drawClip({ id: 'R', ms: P.rec.ms, clips: [] }, recClip(r), y, R_H, recName(r) + (r.loop ? ` · take ${r.loop.take + 1} of ${r.loop.n}` : ''));
+      else { g.fillStyle = '#8a7e91'; g.font = '12px system-ui, sans-serif'; g.textBaseline = 'middle'; g.fillText('Press record: every take lands here and is kept', 10, y + R_H / 2); }
+    }
+    g.restore();
+  }
+  const recName = r => label(r) + (r.name ? ' · ' + r.name : '');
+  function drawClip(t, c, y, hh, title) {
     const x1 = beatToX(c.start), x2 = beatToX(c.start + c.len);
     if (x2 < 0 || x1 > V.w) return;
-    const col = colorOf(t), h = V.trackH, py = y + 5, ph = h - 10;
+    const col = colorOf(t), h = hh || V.trackH, py = y + 5, ph = h - 10;
     const muted = t.ms === 'm' || (anySolo() && t.ms !== 's');
     g.globalAlpha = muted ? 0.4 : 1;
     g.fillStyle = col + '2e'; roundRect(x1 + 1, py, x2 - x1 - 2, ph, 6); g.fill();
@@ -368,7 +409,7 @@ const App = (() => {
     roundRect(x1 + 1.5, py + .5, x2 - x1 - 3, ph - 1, 6); g.stroke(); g.lineWidth = 1;
     if (x2 - x1 > 40 && f) {
       g.fillStyle = '#f2edf4'; g.font = '600 11px system-ui, sans-serif'; g.textBaseline = 'top';
-      g.save(); g.beginPath(); g.rect(x1, py, x2 - x1 - 4, 16); g.clip(); g.fillText((c.mute ? 'muted · ' : '') + f.name, Math.max(x1, 0) + 6, py + 3); g.restore();
+      g.save(); g.beginPath(); g.rect(x1, py, x2 - x1 - 4, 16); g.clip(); g.fillText((c.mute ? 'muted · ' : '') + (title || f.name), Math.max(x1, 0) + 6, py + 3); g.restore();
     }
     g.globalAlpha = 1;
   }
@@ -407,12 +448,13 @@ const App = (() => {
   let selClip = null, selTrack = null;
   function renderHeads() {
     if (!P) return;
+    const rm = $('rMs'); rm.className = 'ms' + (P.rec.ms ? ' ' + P.rec.ms : ''); rm.textContent = P.rec.ms === 'm' ? 'M' : P.rec.ms === 's' ? 'S' : '–';
+    const sr = shownRec(); $('rNum').innerHTML = 'R<small>' + (sr ? recName(sr) : 'Rec track') + '</small>';
     const box = $('heads'); box.innerHTML = ''; box.style.transform = `translateY(${-V.sy}px)`;
     P.tracks.forEach(t => {
       const row = el('div', { class: 'head' + (selTrack === t ? ' sel' : ''), style: `height:${V.trackH}px` });
       const num = el('button', { class: 'num', style: `color:${colorOf(t)}` }, label(t), el('small', { text: t.name }));
-      longPress(num, () => { selTrack = t; selClip = null; renderHeads(); draw(); const r = num.getBoundingClientRect(); clipMenu({ track: t, clip: null }, r.right, r.top + 10); },
-        () => { selTrack = selTrack === t ? null : t; selClip = null; renderHeads(); draw(); });
+      num.onclick = () => { selTrack = selTrack === t ? null : t; selClip = null; renderHeads(); draw(); };
       const ms = el('button', { class: 'ms' + (t.ms ? ' ' + t.ms : ''), 'aria-label': 'Normal, mute or solo', text: t.ms === 'm' ? 'M' : t.ms === 's' ? 'S' : '–' });
       ms.onclick = () => { remember(); t.ms = t.ms === '' ? 'm' : t.ms === 'm' ? 's' : ''; applyAll(); renderHeads(); draw(); dirty(); };
       const dd = el('button', { class: 'dd', 'aria-label': 'Track dropdown', html: '<svg viewBox="0 0 12 12"><path d="M2 4l4 4 4-4"/></svg>' });
@@ -421,8 +463,7 @@ const App = (() => {
     });
     const eh = el('div', { class: 'head empty' + (selTrack === 'empty' ? ' sel' : ''), style: `height:${V.trackH}px` });
     const en = el('button', { class: 'num', html: 'T–<small>empty</small>' });
-    longPress(en, () => { selTrack = 'empty'; selClip = null; renderHeads(); draw(); const r = en.getBoundingClientRect(); clipMenu({ track: null, clip: null }, r.right, r.top + 10); },
-      () => { selTrack = selTrack === 'empty' ? null : 'empty'; selClip = null; renderHeads(); draw(); });
+    en.onclick = () => { selTrack = selTrack === 'empty' ? null : 'empty'; selClip = null; renderHeads(); draw(); };
     eh.append(en); box.append(eh);
   }
 
@@ -487,7 +528,7 @@ const App = (() => {
     i.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); i.blur(); } });
     return i;
   }
-  function renameTagDialog(t, state) {
+  function renameTagDialog(t, state, onDone) {
     dialog((d, close) => {
       let chosen = state ? state.chosen : t.tag;
       const name = textInput(state ? state.name : t.name, 40);
@@ -495,7 +536,7 @@ const App = (() => {
       const paint = () => {
         list.innerHTML = '';
         const nb = el('button', { class: 'tagrow', style: 'color:#7fd4e0;font-weight:700', text: '+ New tag' });
-        nb.onclick = () => { const keep = { name: name.value, chosen }; newTagDialog(tag => renameTagDialog(t, { name: keep.name, chosen: tag ? tag.id : keep.chosen })); };
+        nb.onclick = () => { const keep = { name: name.value, chosen }; newTagDialog(tag => renameTagDialog(t, { name: keep.name, chosen: tag ? tag.id : keep.chosen }, onDone)); };
         list.append(nb);
         const opt = (id, nm, col) => {
           const b = el('button', { class: 'tagrow' + (chosen === id ? ' on' : '') }, el('span', { class: 'dot', style: `background:${col}` }), el('span', { text: nm }), chosen === id ? el('span', { class: 'tick', text: '✓' }) : null);
@@ -507,11 +548,11 @@ const App = (() => {
       };
       paint();
       const done = el('button', { class: 'primary', text: 'Done' });
-      done.onclick = () => { remember(); t.name = name.value.trim() || t.name; t.tag = chosen; close(); renderHeads(); draw(); dirty(); };
+      done.onclick = () => { if (t.kind !== 'R') remember(); t.name = name.value.trim() || (t.kind === 'R' ? '' : t.name); t.tag = chosen; close(); renderHeads(); draw(); dirty(); if (onDone) onDone(); };
       const cancel = el('button', { text: 'Cancel' }); cancel.onclick = close;
       d.append(el('h3', { text: `${label(t)} · rename and tag` }),
         el('div', { class: 'grid2', style: 'gap:14px' },
-          el('div', { style: 'display:flex;flex-direction:column;gap:8px' }, el('label', { class: 'f' }, 'Track name', name), el('p', { class: 'note', text: "Renaming the track doesn't rename the recording." })),
+          el('div', { style: 'display:flex;flex-direction:column;gap:8px' }, el('label', { class: 'f' }, 'Track name', name), el('p', { class: 'note', text: t.kind === 'R' ? 'Name and tag of this recording. Placing it on a track gives the track this name and tag.' : "Renaming the track doesn't rename the recording." })),
           el('div', { style: 'display:flex;flex-direction:column;gap:6px' }, el('span', { class: 'note', text: 'Tag' }), list)),
         el('div', { class: 'btnrow' }, cancel, done));
     });
@@ -596,7 +637,7 @@ const App = (() => {
         if (!gest || gest.kind !== 'tpending') return;
         gest.kind = 'done';
         const h = hitClip(x, y), r = cv.getBoundingClientRect();
-        if (y < lanesTop()) return;
+        if (y < lanesTop()) { if (navigator.vibrate) navigator.vibrate(15); recMenu(r.left + x, r.top + y); return; }
         if (navigator.vibrate) navigator.vibrate(15);
         if (h && h.clip) { selClip = h; selTrack = null; } else { selClip = null; selTrack = h ? h.track : 'empty'; }
         renderHeads(); draw();
@@ -924,6 +965,35 @@ const App = (() => {
     showPop(px, fy - 30, W);
   }
 
+  // ---------- recording track menu ----------
+  function recMenu(x, y) {
+    if (popOpenFor('rec')) { closePop(); return; }
+    closePop(); popOwner = 'rec'; popAt = performance.now();
+    const r = shownRec();
+    const b = (txt, ok, fn) => { const e = el('button', { text: txt }); if (!ok) e.disabled = true; e.onclick = () => { if (ok && performance.now() - popAt > 350) { closePop(); fn(); } }; return e; };
+    pop.append(el('div', { class: 'thead' }, el('span', { class: 'tn', style: 'color:' + REC_COLOR, text: r ? recName(r) + (r.loop ? ` · take ${r.loop.take + 1}/${r.loop.n}` : '') : 'R · Recording track' })));
+    if (r) pop.append(fader('Volume', r.vol ?? 1, v => { r.vol = v; applyRec(); dirty(); }));
+    pop.append(el('div', { class: 'grid2' },
+      b('Select recording…', P.recordings.length > 0, () => Recs.open()),
+      b('Place on track', !!r, () => placeRec(r)),
+      b('Recording settings…', true, () => Rec.settings()),
+      b('Reconnect input', true, () => Rec.reconnect())));
+    showPop(x, y, 330);
+  }
+  // put (part of) a recording's take onto a new track, at the time it was recorded
+  function placeRec(r, sel) {
+    if (!r) return;
+    const c = recClip(r);
+    let a = c.start, b = c.start + c.len;
+    if (sel) { a = Math.max(a, sel.a); b = Math.min(b, sel.b); if (b - a < 1e-6) { toast('The selection is outside this recording'); return; } }
+    remember();
+    const f = files.get(r.file);
+    const t = newTrack(r.name || label(r), r.tag);
+    t.clips.push({ ...c, id: P.nextClip++, start: a, len: b - a, offset: c.offset + (a - c.start) * spb() });
+    afterEdit(); toast(`${label(r)} placed on ${label(t)}`);
+    return t;
+  }
+
   // ---------- insert or remove bars (all tracks) ----------
   function barsDialog() {
     let mode = 'insert', from = Math.floor(P.marker / P.bpb) + 1, n = 1;
@@ -1062,7 +1132,7 @@ const App = (() => {
       b('Delete', () => confirmDialog('Delete project?', `“${p.name}” will be removed. Audio that no other project uses is removed too. This can't be undone.`, 'Delete', async () => {
         await DB.deleteProject(p.id);
         const rest = await DB.allProjects(), used = new Set();
-        rest.forEach(q => q.tracks.forEach(t => t.clips.forEach(c => used.add(c.file))));
+        rest.forEach(q => { q.tracks.forEach(t => t.clips.forEach(c => used.add(c.file))); (q.recordings || []).forEach(r => used.add(r.file)); });
         for (const f of await DB.allFiles()) if (!used.has(f.id)) { Engine.dropFile(f.id); await DB.deleteFile(f); }
         if (P && P.id === p.id) { P = null; const next = rest.sort((a, b) => b.modified - a.modified)[0] || await makeDemo(); await openProject(next); }
         showProjects();
@@ -1094,7 +1164,7 @@ const App = (() => {
   async function exportBackup(p) {
     busy(true, 'Making backup…');
     try {
-      const ids = new Set(); p.tracks.forEach(t => t.clips.forEach(c => ids.add(c.file)));
+      const ids = new Set(); p.tracks.forEach(t => t.clips.forEach(c => ids.add(c.file))); (p.recordings || []).forEach(r => ids.add(r.file));
       const list = []; for (const id of ids) { const f = await DB.getFile(id); if (f) list.push(f); }
       const blob = await Media.exportBackup(p, list);
       const a = el('a', { href: URL.createObjectURL(blob), download: p.name.replace(/[^\w \-]+/g, '').trim() + ' ' + new Date().toISOString().slice(0, 16).replace('T', ' ').replace(':', '') + '.greddle' });
@@ -1107,17 +1177,20 @@ const App = (() => {
   for (let n = 2; n <= 7; n++) $('mMeas').append(el('option', { value: n, text: n + '/4' }));
   $('verLabel').textContent = 'Greddle ' + VERSION;
   $('zoomBtn').onclick = zoomMenu;
-  $('bPlay').onclick = () => { T.playing ? pause() : play(); };
-  $('bStop').onclick = stop;
-  $('bStart').onclick = toSongStart;
+  $('bPlay').onclick = () => { if (Rec.live()) { Rec.stop(); return; } T.playing ? pause() : play(); };
+  $('bStop').onclick = () => { if (Rec.live()) Rec.stop(); else stop(); };
+  $('bStart').onclick = () => { if (Rec.live()) Rec.stop(); toSongStart(); };
   $('bLoop').onclick = () => { P.loop.on = !P.loop.on; updateBar(); restartIfPlaying(); draw(); dirty(); };
   $('bClick').onclick = () => { clickOn = !clickOn; Engine.setClick(clickOn ? +$('mClickVol').value : 0); updateBar(); };
-  $('bRec').onclick = () => toast('Recording comes in v0.4');
+  $('bRec').onclick = () => Rec.press();
   $('bUndo').onclick = undo;
   $('bRedo').onclick = redo;
   $('mBars').onclick = () => { $('menu').classList.add('hidden'); barsDialog(); };
-  $('rDrop').onclick = $('rNum').onclick = () => toast('The recording track comes in v0.4');
+  $('rDrop').onclick = () => { const r = $('rDrop').getBoundingClientRect(); recMenu(r.right + 4, r.top); };
+  $('rNum').onclick = () => Recs.open();
+  $('rMs').onclick = () => { remember(); P.rec.ms = P.rec.ms === '' ? 'm' : P.rec.ms === 'm' ? 's' : ''; recT = null; applyAll(); renderHeads(); draw(); dirty(); };
   $('bMenu').onclick = async () => {
+    if (Rec.live()) await Rec.stop();
     closePop(); refreshLabels();
     const est = await DB.estimate();
     $('mStore').textContent = est ? `Stored on this phone: ${(est.usage / 1e6).toFixed(0)} MB used by Greddle.` : '';
@@ -1167,7 +1240,7 @@ const App = (() => {
   function closeTop() {
     if (!$('dlg').classList.contains('hidden')) { $('dlg').classList.add('hidden'); $('dim').classList.add('hidden'); $('dlg').innerHTML = ''; return true; }
     if (!pop.classList.contains('hidden')) { closePop(); return true; }
-    for (const id of ['imp', 'warp', 'edit', 'projects', 'menu']) if (!$(id).classList.contains('hidden')) { const b = $(id).querySelector('.back'); if (b) b.click(); else $(id).classList.add('hidden'); return true; }
+    for (const id of ['imp', 'warp', 'edit', 'recs', 'projects', 'menu']) if (!$(id).classList.contains('hidden')) { const b = $(id).querySelector('.back'); if (b) b.click(); else $(id).classList.add('hidden'); return true; }
     return false;
   }
   history.pushState({ greddle: 1 }, '');
@@ -1192,6 +1265,7 @@ const App = (() => {
   }
   start().catch(e => { busy(false); toast('Start failed: ' + e.message); console.error(e); });
 
-  return { remember, afterEdit, renderClip, clearRegion, envSlice, envAt, fader, volPos, fromPos, dbFmt, label, colorOf, repeatBtn, segBtns, gridMenu, gridName, barsTxt, _pieces: (a, b) => pieces(a, b).map(q => ({ t: q.t.name, i: q.i, within: q.within, n: q.n, beat: q.beat })), get P() { return P; }, V, T, files, toast, busy, placeImported, el, dialog, confirmDialog, textInput, spb: () => spb(), save, dirty };
+  return { pause: () => pause(), tagOf, recClip, shownRec, recName, recLoopLen, placeRec, applyAll, play, stop, halt, currentBeat, snap, startPoint, setRecording: on => { recording = on; recT = null; applyAll(); }, setSongGain: v => { songGain = v; applyAll(); }, draw: () => draw(), renderHeads: () => renderHeads(), updateBar: () => updateBar(), loop: () => loop(), renameTagDialog, REC_COLOR, newTrack,
+    remember, afterEdit, renderClip, clearRegion, envSlice, envAt, fader, volPos, fromPos, dbFmt, label, colorOf, repeatBtn, segBtns, gridMenu, gridName, barsTxt, _pieces: (a, b) => pieces(a, b).map(q => ({ t: q.t.name, i: q.i, within: q.within, n: q.n, beat: q.beat })), get P() { return P; }, V, T, files, toast, busy, placeImported, el, dialog, confirmDialog, textInput, spb: () => spb(), save, dirty };
 })();
 window.Greddle = App;

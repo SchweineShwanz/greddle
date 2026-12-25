@@ -139,3 +139,19 @@ button.val.tap{min-height:34px!important;width:auto!important;min-width:64px;pad
 .fsx .sl2{display:flex;align-items:center;gap:8px;flex:1;max-width:340px}
 .fsx .sl2 input{flex:1}
 .fsx .tab{font-size:12px;font-weight:700;color:var(--warp)}
+#bar .rec.recon{animation:recblink 1s steps(2,start) infinite;box-shadow:0 0 0 3px #ff5a4e66}
+@keyframes recblink{50%{filter:brightness(1.6)}}
+#recs .rbody{flex:1;display:flex;min-height:0}
+#recs .rheads{width:124px;flex:none;position:relative;overflow:hidden;background:var(--side);border-right:1px solid var(--line)}
+#recs .rheads .inner{position:absolute;left:0;right:0;top:46px}
+#recs .rhead{display:flex;align-items:center;gap:4px;padding:0 5px;border-bottom:1px solid var(--line);height:52px}
+#recs .rhead.sel{background:#3a2228}
+#recs .rhead .num{flex:1;text-align:left;background:none;border:0;padding:0 2px;font-weight:700;font-size:14px;display:flex;flex-direction:column;align-items:flex-start;justify-content:center;height:100%;overflow:hidden;min-height:0}
+#recs .rhead .num small{font-size:11px;font-weight:400;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+#recs .rhead .dd{width:30px;height:32px;min-height:32px;flex:none;padding:0;display:grid;place-items:center}
+#recs .rhead .dd svg{width:12px;height:12px;fill:none;stroke:var(--ink);stroke-width:1.6}
+#recs .rcv{flex:1;position:relative;margin-right:14px}
+#recs .rmenu{position:absolute;z-index:6;width:320px;background:#2a2030;border:1px solid #5a4b63;border-radius:12px;padding:10px;box-shadow:0 12px 32px rgba(0,0,0,.6);display:flex;flex-direction:column;gap:6px}
+#recs .rmenu .row{display:flex;align-items:center;gap:8px;min-height:38px}
+#recs .rmenu .row>span.lbl{width:58px;flex:none;font-size:13px}
+#recs .rmenu input[type=range]{flex:1}

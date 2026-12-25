@@ -17,7 +17,7 @@
         <button id="zoomBtn" aria-label="Zoom menu"><svg viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg></button></div>
       <div id="rHead" class="head rec">
         <button class="num" id="rNum" aria-label="Recording track">R<small>Rec track</small></button>
-        <button class="ms" disabled aria-label="Recording track mute or solo">–</button>
+        <button class="ms" id="rMs" aria-label="Recording track mute or solo">–</button>
         <button class="dd" id="rDrop" aria-label="Recording track dropdown"><svg viewBox="0 0 12 12"><path d="M2 4l4 4 4-4"/></svg></button>
       </div>
       <div id="headWrap"><div id="heads"></div></div>
@@ -25,7 +25,7 @@
     <div id="right"><canvas id="cv"></canvas></div>
   </div>
   <div id="bar"><div id="meter" aria-hidden="true"><div id="meterFill"></div></div><div id="clipLed" class="hidden" aria-label="The mix clipped">CLIP</div>
-    <button id="bRec" class="rec soon" aria-label="Record"><svg viewBox="0 0 18 18"><circle cx="9" cy="9" r="6"/></svg></button>
+    <button id="bRec" class="rec" aria-label="Record"><svg viewBox="0 0 18 18"><circle cx="9" cy="9" r="6"/></svg></button>
     <button id="bPlay" class="play" aria-label="Play or pause"><svg viewBox="0 0 18 18" id="playIcon"><path d="M5 3l10 6-10 6z"/></svg></button>
     <button id="bStop" aria-label="Stop"><svg viewBox="0 0 18 18"><rect x="4" y="4" width="10" height="10" rx="1.5"/></svg></button>
     <button id="bStart" aria-label="Song start"><svg viewBox="0 0 18 18"><path d="M4 3h2v12H4zM15 3L7 9l8 6z"/></svg></button>
@@ -78,6 +78,7 @@
     <div class="pfoot" id="pFoot"></div>
   </div>
 
+  <div id="recs" class="screen fsx hidden" role="dialog" aria-modal="true"></div>
   <div id="edit" class="screen fsx hidden" role="dialog" aria-modal="true"></div>
   <div id="warp" class="screen fsx hidden" role="dialog" aria-modal="true"></div>
   <div id="imp" class="screen fsx hidden" role="dialog" aria-modal="true"></div>
@@ -95,5 +96,7 @@
 <script src="app.js"></script>
 <script src="advimport.js"></script>
 <script src="editclip.js"></script>
+<script src="record.js"></script>
+<script src="recordings.js"></script>
 </body>
 </html>

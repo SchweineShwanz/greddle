@@ -27,7 +27,7 @@ const EditClip = (() => {
   function open(t, c, saved) {
     const f = App.files.get((saved && saved.w.file) || c.file);
     if (!f) { App.toast('The audio of this clip is missing'); return; }
-    E = { t, c, f, w: copy(c), orig: copy(c), grid: 1, mode: 'Slide clip', player: null, view: { b0: c.start - c.len * 0.12, span: c.len * 1.24 } };
+    E = { t, c, f, w: copy(c), orig: copy(c), grid: 1, mode: 'Draw volume', player: null, view: { b0: c.start - c.len * 0.12, span: c.len * 1.24 } };
     if (saved) Object.assign(E, { w: saved.w, orig: saved.orig, grid: saved.grid, mode: saved.mode, view: saved.view });
     build();
     $('edit').classList.remove('hidden');
@@ -84,7 +84,7 @@ const EditClip = (() => {
     r1.append(E.gridBtn, E.modeSeg, warp, align, norm, rst);
     const r2 = el('div', { class: 'irow w' });
     E.playBtn = ibtn(ICON.play, '', 'Play the clip as a loop', () => E.player ? stopPlay() : startPlay());
-    E.vol = App.fader('Clip vol', E.w.gain, v => { E.w.gain = v; changed(); }, null, 24);
+    E.vol = App.fader('Clip vol', E.w.gain, v => { E.w.gain = v; changed(); }, null, 12);
     E.vol.className = 'sl2';
     E.info = el('span', { class: 'info', text: 'Snaps to the chosen grid.' });
     r2.append(E.playBtn, E.vol, E.info, E.modeBox);
@@ -201,7 +201,7 @@ const EditClip = (() => {
         if (i >= 0) { gs = { k: 'joint', i, x0: x, y0: y, moved: false }; gs.long = setTimeout(() => { if (gs && gs.k === 'joint' && !gs.moved) { const r = cv.getBoundingClientRect(); jointMenu(gs.i, r.left + x, r.top + y); gs = null; } }, 500); return; }
       }
       const da = Math.abs(x - bx(w.start)), de = Math.abs(x - bx(w.start + w.len));
-      if (Math.min(da, de) < 24) { gs = { k: da <= de ? 'ea' : 'ee' }; return; }
+      if (Math.min(da, de) < 24) { gs = { k: da <= de ? 'ea' : 'ee', env0: w.env ? w.env.map(p => [...p]) : null, s0: w.start, l0: w.len, o0: w.offset }; return; }
       if (E.mode === 'Slide clip') gs = { k: 'slide', x0: x, o0: w.offset };
       else if (x > bx(w.start) && x < bx(w.start + w.len)) { const i = addJoint(x, y); gs = { k: 'joint', i, x0: x, y0: y, moved: true }; changed(); }
     });
@@ -217,13 +217,13 @@ const EditClip = (() => {
       if (gs.k === 'pan') { E.view.b0 = gs.b00 - (x - gs.x0) / W * E.view.span; draw(); return; }
       const snapB = b => Math.max(0, Math.round(b / E.grid) * E.grid);
       if (gs.k === 'ea') {
-        const nb = Math.min(snapB(xb(x)), w.start + w.len - E.grid);
-        if (Math.abs(nb - w.start) > 1e-9) { const d = nb - w.start; w.offset += d * s; w.env = App.envSlice(w.env, d, w.len); w.len -= d; w.start = nb; changed(); }
+        const nb = Math.min(snapB(xb(x)), gs.s0 + gs.l0 - E.grid), d = nb - gs.s0;
+        if (Math.abs(nb - w.start) > 1e-9) { w.offset = gs.o0 + d * s; w.env = edgeEnv(gs.env0, d, gs.l0 - d, 'a'); w.len = gs.l0 - d; w.start = nb; changed(); }
         return;
       }
       if (gs.k === 'ee') {
-        const ne = Math.max(snapB(xb(x)), w.start + E.grid);
-        if (Math.abs(ne - w.start - w.len) > 1e-9) { w.env = App.envSlice(w.env, 0, ne - w.start); w.len = ne - w.start; changed(); }
+        const ne = Math.max(snapB(xb(x)), gs.s0 + E.grid);
+        if (Math.abs(ne - w.start - w.len) > 1e-9) { w.env = edgeEnv(gs.env0, 0, ne - gs.s0, 'b'); w.len = ne - gs.s0; changed(); }
         return;
       }
       if (gs.k === 'slide') { w.offset = gs.o0 - (x - gs.x0) / W * E.view.span * s; changed(); return; }
@@ -239,6 +239,13 @@ const EditClip = (() => {
     cv.addEventListener('pointerup', end); cv.addEventListener('pointercancel', end);
     window.addEventListener('resize', () => { if (E) resize(); });
     window.addEventListener('greddle-resize', () => { if (E) resize(); });
+  }
+  // the line after moving an edge: cut it, or when the edge moves outward, move the edge joint along
+  function edgeEnv(env0, a, len, side) {
+    if (!env0) return null;
+    if (side === 'a' && a < 0) return [[0, env0[0][1]], ...env0.slice(1).map(([x, v]) => [x - a, v])];
+    if (side === 'b' && len > env0[env0.length - 1][0]) return [...env0.slice(0, -1), [len, env0[env0.length - 1][1]]];
+    return App.envSlice(env0, a, a + len);
   }
   // ---------- volume line joints ----------
   const ensureEnv = () => { if (!E.w.env || !E.w.env.length) E.w.env = [[0, 1], [E.w.len, 1]]; return E.w.env; };
@@ -264,15 +271,25 @@ const EditClip = (() => {
     jm = el('div', { style: `position:absolute;z-index:6;left:${Math.min(window.innerWidth - 170, cx + 14)}px;top:${Math.max(4, cy - 50)}px;background:#2a2030;border:1px solid #5a4b63;border-radius:12px;padding:8px;box-shadow:0 12px 32px rgba(0,0,0,.6)` }, b);
     $('edit').append(jm);
   }
+  // Normalize: a new file of this clip's audio, turned up or down so the peak is at 0 dB.
+  // Clip vol and the volume line stay as they are, on top. The original file is kept.
   async function normalize() {
-    let buf;
-    try { buf = await App.renderClip({ ...E.w, gain: 1 }); } catch (e) { App.toast('Could not read the clip'); return; }
-    let pk = 0;
-    for (let c = 0; c < buf.numberOfChannels; c++) { const d = buf.getChannelData(c); for (let i = 0; i < d.length; i++) { const v = Math.abs(d[i]); if (v > pk) pk = v; } }
-    if (pk < 1e-5) { App.toast('This clip is silent'); return; }
-    const gn = Math.min(16, 0.999 / pk);
-    E.vol.setGain(gn);
-    App.toast('Normalized: clip volume ' + App.dbFmt(gn));
+    stopPlay();
+    App.busy(true, 'Normalizing…');
+    try {
+      const w = E.w, raw = await App.renderClip({ ...w, gain: 1, env: null, mute: false }, true);
+      let pk = 0;
+      for (let c = 0; c < raw.numberOfChannels; c++) { const d = raw.getChannelData(c); for (let i = 0; i < d.length; i++) { const v = Math.abs(d[i]); if (v > pk) pk = v; } }
+      if (pk < 1e-5) { App.busy(false); App.toast('This clip is silent'); return; }
+      const k = 0.999 / pk;
+      for (let c = 0; c < raw.numberOfChannels; c++) { const d = raw.getChannelData(c); for (let i = 0; i < d.length; i++) d[i] *= k; }
+      const nm = nameOf().replace(/ \((aligned|warped|normalized)\)$/, '');
+      const nf = await Media.fromAudioBuffer(raw, nm + ' (normalized)', 'bounce');
+      App.files.set(nf.id, nf);
+      Object.assign(w, { file: nf.id, offset: 0 }); E.f = nf;
+      App.busy(false); changed();
+      App.toast(`Normalized: ${App.dbFmt(k)} into a new file. Tap Done to keep it.`);
+    } catch (e) { App.busy(false); App.toast('Normalize failed: ' + e.message); }
   }
 
   // ---------- playing the clip ----------

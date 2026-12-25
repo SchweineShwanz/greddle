@@ -3,6 +3,7 @@
 // file gets a native twin with the same functions, so the rest of the app never changes.
 'use strict';
 const Engine = (() => {
+  let countBus = null;
   let ctx = null, master = null, clickBus = null, meter = null, meterBuf = null, limiter = null;
   let trackNodes = new Map();      // track id -> { gain, pan }
   const cache = new Map();         // "fileId:index" -> AudioBuffer (recently used chunks)
@@ -12,7 +13,7 @@ const Engine = (() => {
 
   function init(rate) {
     if (ctx && (!rate || ctx.sampleRate === rate)) return ctx;
-    if (ctx) { try { ctx.close(); } catch (e) {} trackNodes = new Map(); cache.clear(); loading.clear(); }
+    if (ctx) { closeInput(); try { ctx.close(); } catch (e) {} trackNodes = new Map(); cache.clear(); loading.clear(); }
     // Big, safe buffers on purpose (Greddle philosophy): 0.1 s = "Large".
     const opts = { latencyHint: 0.1 };
     if (rate) opts.sampleRate = rate;
@@ -24,6 +25,7 @@ const Engine = (() => {
     limiter.threshold.value = -1; limiter.knee.value = 0; limiter.ratio.value = 20; limiter.attack.value = 0.001; limiter.release.value = 0.12;
     master.connect(meter); master.connect(limiter); limiter.connect(ctx.destination);
     clickBus = ctx.createGain(); clickBus.gain.value = 0; clickBus.connect(master);
+    countBus = ctx.createGain(); countBus.gain.value = 0.8; countBus.connect(master);
     return ctx;
   }
   async function resume() { init(); if (ctx.state !== 'running') await ctx.resume(); }
@@ -164,5 +166,75 @@ const Engine = (() => {
     return out;
   }
 
-  return { init, level, renderStretch, XF: () => XF, resume, rate, now, outLatency, context, setTrack, setMaster, setClick, cached, load, dropFile, playSlice, click, stopAll, decode, createBuffer, renderVarispeed };
+  // ---- input for recording: an AudioWorklet hands over the incoming audio with its frame number ----
+  const CAP = `class Cap extends AudioWorkletProcessor {
+    constructor() { super(); this.size = 2048; this.a = new Float32Array(this.size); this.b = new Float32Array(this.size); this.n = 0; this.start = 0; }
+    flush() { if (this.n) { this.port.postMessage({ f: this.start, a: this.a.slice(0, this.n), b: this.b.slice(0, this.n) }); this.n = 0; } }
+    process(inputs) {
+      const inp = inputs[0];
+      if (inp && inp.length && inp[0]) {
+        const L = inp[0], R = inp[1] || inp[0];
+        if (this.n && currentFrame !== this.start + this.n) this.flush();
+        if (!this.n) this.start = currentFrame;
+        for (let i = 0; i < L.length; i++) { this.a[this.n] = L[i]; this.b[this.n] = R[i]; this.n++; }
+        if (this.n >= this.size - 128) this.flush();
+      }
+      return true;
+    }
+  }
+  registerProcessor('greddle-cap', Cap);`;
+  let inp = null, workletCtx = null, onCap = null, inPeak = 0, ringEnd = 0;
+  const ring = [];
+  async function openInput(deviceId) {
+    init(); await resume();
+    closeInput();
+    const c = { audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: { ideal: 2 } } };
+    if (deviceId) c.audio.deviceId = { exact: deviceId };
+    let stream;
+    try { stream = await navigator.mediaDevices.getUserMedia(c); }
+    catch (e) { if (!deviceId) throw e; delete c.audio.deviceId; stream = await navigator.mediaDevices.getUserMedia(c); }
+    if (workletCtx !== ctx) { await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([CAP], { type: 'application/javascript' }))); workletCtx = ctx; }
+    const node = new AudioWorkletNode(ctx, 'greddle-cap', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1], channelCount: 2, channelCountMode: 'explicit' });
+    const sink = ctx.createGain(); sink.gain.value = 0; node.connect(sink); sink.connect(ctx.destination);
+    const src = ctx.createMediaStreamSource(stream); src.connect(node);
+    ring.length = 0; ringEnd = 0;
+    node.port.onmessage = ev => {
+      const { f, a, b } = ev.data;
+      ring.push({ f, a, b }); ringEnd = f + a.length;
+      let pk = 0; for (let i = 0; i < a.length; i += 4) { const v = Math.max(Math.abs(a[i]), Math.abs(b[i])); if (v > pk) pk = v; }
+      inPeak = Math.max(pk, inPeak * 0.8);
+      const keep = ctx.sampleRate * 40;
+      while (ring.length && ring[0].f + ring[0].a.length < ringEnd - keep) ring.shift();
+      if (onCap) onCap(f, a, b);
+    };
+    const tr = stream.getAudioTracks()[0], st = tr.getSettings ? tr.getSettings() : {};
+    inp = { stream, src, node, sink, label: tr.label || 'Default input', deviceId: st.deviceId || deviceId || '' };
+    tr.onended = () => { if (inp && inp.stream === stream) inp.ended = true; };
+    return inp;
+  }
+  function closeInput() {
+    if (!inp) return;
+    try { inp.src.disconnect(); inp.node.disconnect(); inp.sink.disconnect(); } catch (e) {}
+    try { inp.stream.getTracks().forEach(t => t.stop()); } catch (e) {}
+    inp = null; inPeak = 0;
+  }
+  // samples between context frames [start, start+len) from the last 40 s of input
+  function inputRange(start, len) {
+    const L = new Float32Array(len), R = new Float32Array(len), end = start + len;
+    for (const c of ring) {
+      const cs = c.f, ce = c.f + c.a.length; if (ce <= start || cs >= end) continue;
+      const a = Math.max(cs, start), b = Math.min(ce, end);
+      L.set(c.a.subarray(a - cs, b - cs), a - start); R.set(c.b.subarray(a - cs, b - cs), a - start);
+    }
+    return [L, R];
+  }
+  function impulse(when) {
+    const r = ctx.sampleRate, b = ctx.createBuffer(1, Math.round(r * 0.006), r), d = b.getChannelData(0);
+    for (let i = 0; i < d.length; i++) d[i] = Math.cos(2 * Math.PI * 2500 * i / r) * Math.exp(-i / (r * 0.0015)) * 0.95;
+    const s = ctx.createBufferSource(); s.buffer = b; s.connect(master); s.start(when); return s; // same path as the music
+  }
+  const countClick = (when, accent) => click(when, accent, countBus);
+
+  return { openInput, closeInput, input: () => inp, inputLevel: () => { const v = inPeak; inPeak *= 0.9; return v; }, inputEnd: () => ringEnd, inputRange, onInput: cb => { onCap = cb; }, impulse, countClick,
+    init, level, renderStretch, XF: () => XF, resume, rate, now, outLatency, context, setTrack, setMaster, setClick, cached, load, dropFile, playSlice, click, stopAll, decode, createBuffer, renderVarispeed };
 })();
