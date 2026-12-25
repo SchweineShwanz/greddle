@@ -4,7 +4,7 @@ const EditClip = (() => {
   const $ = id => document.getElementById(id);
   const el = (...a) => App.el(...a);
   const P = () => App.P, spb = () => App.spb();
-  const RH = 42;
+  const RH = 48;
   let E = null, cv = null, g = null, W = 0, H = 0, dpr = 1;
   const ICON = {
     play: '<svg viewBox="0 0 18 18"><path d="M5 3l10 6-10 6z"/></svg>',
@@ -24,15 +24,27 @@ const EditClip = (() => {
   function ibtn(html, cls, lbl, on) { const b = el('button', { class: 'ib ' + (cls || ''), html }); if (lbl) b.setAttribute('aria-label', lbl); if (on) b.onclick = on; return b; }
 
   // ---------- open / close ----------
-  function open(t, c) {
-    const f = App.files.get(c.file);
+  function open(t, c, saved) {
+    const f = App.files.get((saved && saved.w.file) || c.file);
     if (!f) { App.toast('The audio of this clip is missing'); return; }
     E = { t, c, f, w: copy(c), orig: copy(c), grid: 1, mode: 'Slide clip', player: null, view: { b0: c.start - c.len * 0.12, span: c.len * 1.24 } };
+    if (saved) Object.assign(E, { w: saved.w, orig: saved.orig, grid: saved.grid, mode: saved.mode, view: saved.view });
     build();
     $('edit').classList.remove('hidden');
     requestAnimationFrame(resize);
+    keep();
   }
-  function close() { stopPlay(); $('edit').classList.add('hidden'); $('edit').innerHTML = ''; E = null; }
+  // if the phone closes Greddle while Edit clip is open, it comes back here with the changes
+  function keep() { if (!E) return; try { localStorage.setItem('greddle_edit', JSON.stringify({ p: App.P.id, t: E.t.id, c: E.c.id, w: E.w, orig: E.orig, grid: E.grid, mode: E.mode, view: E.view })); } catch (e) {} }
+  async function restoreSaved() {
+    let o = null; try { o = JSON.parse(localStorage.getItem('greddle_edit') || 'null'); } catch (e) {}
+    if (!o || !App.P || o.p !== App.P.id) return;
+    const t = App.P.tracks.find(x => x.id === o.t), c = t && t.clips.find(x => x.id === o.c);
+    if (!c) { localStorage.removeItem('greddle_edit'); return; }
+    if (!App.files.has(o.w.file)) { const f = await DB.getFile(o.w.file); if (f) App.files.set(f.id, f); }
+    open(t, c, o);
+  }
+  function close() { stopPlay(); closeJoint(); $('edit').classList.add('hidden'); $('edit').innerHTML = ''; E = null; try { localStorage.removeItem('greddle_edit'); } catch (e) {} }
   function back() {
     if (same(E.w, E.orig)) { close(); return; }
     App.confirmDialog('Leave without saving?', 'The changes you made to this clip are dropped.', 'Discard', close);
@@ -65,17 +77,18 @@ const EditClip = (() => {
     E.modeSeg = el('span');
     const warp = el('button', { class: 'ib', style: 'border-color:#c3adff;color:#e2d8ff', text: 'Warp…' }); warp.onclick = openWarp;
     const align = el('button', { class: 'ib', style: 'border-color:#c3adff;color:#e2d8ff', text: 'Align…' }); align.onclick = alignClip;
+    const norm = el('button', { class: 'ib', text: 'Normalize' }); norm.onclick = normalize;
     const rst = el('button', { class: 'ib', text: 'Reset' });
     rst.onclick = () => App.confirmDialog('Reset this clip?', 'Edges, slide, volume line and clip volume go back to how they were when you opened Edit clip.', 'Reset', () => { E.w = copy(E.orig); E.f = App.files.get(E.w.file); E.vol.setGain(E.w.gain); changed(); });
-    E.modeBox = el('div', { style: 'display:flex;align-items:center;gap:6px;margin-left:auto' });
-    r1.append(E.gridBtn, E.modeSeg, warp, align, rst, E.modeBox);
+    E.modeBox = el('div', { style: 'display:flex;align-items:center;gap:6px;margin-left:auto;flex:none' });
+    r1.append(E.gridBtn, E.modeSeg, warp, align, norm, rst);
     const r2 = el('div', { class: 'irow w' });
     E.playBtn = ibtn(ICON.play, '', 'Play the clip as a loop', () => E.player ? stopPlay() : startPlay());
     E.vol = App.fader('Clip vol', E.w.gain, v => { E.w.gain = v; changed(); });
     E.vol.className = 'sl2';
     E.info = el('span', { class: 'info', text: 'Snaps to the chosen grid.' });
-    r2.append(E.playBtn, E.vol, E.info);
-    box.append(top, area, r1, r2);
+    r2.append(E.playBtn, E.vol, E.info, E.modeBox);
+    box.append(top, area, r2, r1);
     gestures();
     refresh();
   }
@@ -91,18 +104,15 @@ const EditClip = (() => {
       if (E.mode === 'Slide clip') {
         E.slideVal = el('span', { class: 'lab', style: 'min-width:58px;text-align:center' });
         E.modeBox.append(el('span', { class: 'lab', text: 'Slide' }), App.repeatBtn('◀', 'Sound earlier', () => { E.w.offset += 0.002; changed(); }), E.slideVal, App.repeatBtn('▶', 'Sound later', () => { E.w.offset -= 0.002; changed(); }));
-      } else {
-        const flat = el('button', { class: 'ib', text: 'Flat line' }); flat.onclick = () => { E.w.env = null; changed(); };
-        E.modeBox.append(el('span', { class: 'lab', text: 'Draw on the clip' }), flat);
       }
     }
     if (E.mode === 'Slide clip') E.slideVal.textContent = w.file === E.orig.file ? ms(E.orig.offset - w.offset + (w.start - E.orig.start) * spb()) : '';
-    E.info.textContent = E.mode === 'Slide clip' ? 'Drag the sound under the edges. White edges snap to the grid.' : 'Draw the volume line with your finger. Top = +6 dB.';
+    E.info.textContent = E.mode === 'Slide clip' ? 'Drag the sound. Edges snap to the grid.' : 'Tap = add a joint · drag = move · long press = delete. Top = +6 dB.';
     draw();
   }
   let restartT = 0;
   function changed() {
-    refresh();
+    refresh(); keep();
     if (E.player) { clearTimeout(restartT); restartT = setTimeout(startPlay, 250); }
   }
 
@@ -162,8 +172,10 @@ const EditClip = (() => {
     pts.forEach(([b, v], k) => { const X = bx(w.start + b), YY = yGain(v); k ? g.lineTo(X, YY) : g.moveTo(X, YY); });
     g.stroke(); g.lineWidth = 1;
     if (E.mode === 'Draw volume') {
+      g.fillStyle = '#ffcf5a';
+      pts.forEach(([b, v]) => { g.beginPath(); g.arc(bx(w.start + b), yGain(v), 6, 0, Math.PI * 2); g.fill(); });
       g.setLineDash([3, 5]); g.strokeStyle = '#ffcf5a55'; g.beginPath(); g.moveTo(xa, yGain(1)); g.lineTo(xe, yGain(1)); g.stroke(); g.setLineDash([]);
-      g.fillStyle = '#ffcf5a'; g.font = '11px system-ui, sans-serif'; g.textBaseline = 'bottom'; g.fillText('volume line · 0 dB dashed', xa + 8, yGain(1) - 4);
+      g.fillStyle = '#ffcf5a'; g.font = '11px system-ui, sans-serif'; g.textBaseline = 'bottom'; g.fillText('0 dB', Math.max(4, xa) + 10, yGain(1) - 6);
     }
     // white edges
     g.fillStyle = '#f2edf4';
@@ -183,10 +195,15 @@ const EditClip = (() => {
       if (pts.size === 2) { const [p1, p2] = [...pts.values()]; gs = { k: 'pinch', d0: Math.abs(p1.x - p2.x) || 1, span0: E.view.span, b: xb((p1.x + p2.x) / 2), mx: (p1.x + p2.x) / 2 }; return; }
       const x = e.offsetX, y = e.offsetY, w = E.w;
       if (y < RH) { gs = { k: 'pan', x0: x, b00: E.view.b0 }; return; }
+      closeJoint();
+      if (E.mode === 'Draw volume') {
+        const i = jointAt(x, y);
+        if (i >= 0) { gs = { k: 'joint', i, x0: x, y0: y, moved: false }; gs.long = setTimeout(() => { if (gs && gs.k === 'joint' && !gs.moved) { const r = cv.getBoundingClientRect(); jointMenu(gs.i, r.left + x, r.top + y); gs = null; } }, 500); return; }
+      }
       const da = Math.abs(x - bx(w.start)), de = Math.abs(x - bx(w.start + w.len));
       if (Math.min(da, de) < 24) { gs = { k: da <= de ? 'ea' : 'ee' }; return; }
       if (E.mode === 'Slide clip') gs = { k: 'slide', x0: x, o0: w.offset };
-      else { gs = { k: 'draw', last: null }; drawAt(gs, x, y); }
+      else if (x > bx(w.start) && x < bx(w.start + w.len)) { const i = addJoint(x, y); gs = { k: 'joint', i, x0: x, y0: y, moved: true }; changed(); }
     });
     cv.addEventListener('pointermove', e => {
       if (!pts.has(e.pointerId) || !gs) return;
@@ -210,23 +227,52 @@ const EditClip = (() => {
         return;
       }
       if (gs.k === 'slide') { w.offset = gs.o0 - (x - gs.x0) / W * E.view.span * s; changed(); return; }
-      if (gs.k === 'draw') drawAt(gs, x, y);
+      if (gs.k === 'joint') {
+        if (!gs.moved && Math.hypot(x - gs.x0, y - gs.y0) < 8) return;
+        gs.moved = true; clearTimeout(gs.long);
+        const env = w.env, i = gs.i, last = env.length - 1;
+        const r = i === 0 ? 0 : i === last ? w.len : Math.max(env[i - 1][0] + 0.01, Math.min(env[i + 1][0] - 0.01, xb(x) - w.start));
+        env[i] = [r, gainY(y)]; changed();
+      }
     });
-    const end = e => { pts.delete(e.pointerId); if (gs && gs.k === 'pinch' && pts.size) return; gs = null; };
+    const end = e => { pts.delete(e.pointerId); if (gs && gs.k === 'pinch' && pts.size) return; if (gs) clearTimeout(gs.long); gs = null; };
     cv.addEventListener('pointerup', end); cv.addEventListener('pointercancel', end);
     window.addEventListener('resize', () => { if (E) resize(); });
+    window.addEventListener('greddle-resize', () => { if (E) resize(); });
   }
-  function drawAt(gs, x, y) {
-    const w = E.w, r = Math.max(0, Math.min(w.len, xb(x) - w.start)), v = gainY(y);
-    if (!w.env) w.env = [[0, 1], [w.len, 1]];
-    const lo = gs.last == null ? r : Math.min(gs.last, r), hi = gs.last == null ? r : Math.max(gs.last, r);
-    w.env = w.env.filter(([b]) => b < lo - 1e-6 || b > hi + 1e-6 || (gs.last != null && Math.abs(b - gs.last) < 1e-6));
-    w.env.push([r, v]);
-    w.env.sort((a, b) => a[0] - b[0]);
-    if (w.env[0][0] > 1e-6) w.env.unshift([0, w.env[0][1]]);
-    if (w.env[w.env.length - 1][0] < w.len - 1e-6) w.env.push([w.len, w.env[w.env.length - 1][1]]);
-    gs.last = r;
-    changed();
+  // ---------- volume line joints ----------
+  const ensureEnv = () => { if (!E.w.env || !E.w.env.length) E.w.env = [[0, 1], [E.w.len, 1]]; return E.w.env; };
+  function jointAt(x, y) {
+    const w = E.w, pts = w.env && w.env.length ? w.env : [[0, 1], [w.len, 1]];
+    let best = -1, bd = 22;
+    pts.forEach(([b, v], i) => { const d = Math.hypot(bx(w.start + b) - x, yGain(v) - y); if (d < bd) { bd = d; best = i; } });
+    if (best >= 0) ensureEnv();
+    return best;
+  }
+  function addJoint(x, y) {
+    const env = ensureEnv(), r = Math.max(0.01, Math.min(E.w.len - 0.01, xb(x) - E.w.start));
+    env.push([r, gainY(y)]); env.sort((a, b) => a[0] - b[0]);
+    return env.findIndex(p => p[0] === r);
+  }
+  let jm = null;
+  function closeJoint() { if (jm) { jm.remove(); jm = null; } }
+  function jointMenu(i, cx, cy) {
+    closeJoint();
+    const env = E.w.env, edge = i === 0 || i === env.length - 1;
+    const b = el('button', { text: edge ? 'Set to 0 dB' : 'Delete joint' });
+    b.onclick = () => { if (edge) env[i] = [env[i][0], 1]; else env.splice(i, 1); closeJoint(); changed(); };
+    jm = el('div', { style: `position:absolute;z-index:6;left:${Math.min(window.innerWidth - 170, cx + 14)}px;top:${Math.max(4, cy - 50)}px;background:#2a2030;border:1px solid #5a4b63;border-radius:12px;padding:8px;box-shadow:0 12px 32px rgba(0,0,0,.6)` }, b);
+    $('edit').append(jm);
+  }
+  async function normalize() {
+    let buf;
+    try { buf = await App.renderClip({ ...E.w, gain: 1 }); } catch (e) { App.toast('Could not read the clip'); return; }
+    let pk = 0;
+    for (let c = 0; c < buf.numberOfChannels; c++) { const d = buf.getChannelData(c); for (let i = 0; i < d.length; i++) { const v = Math.abs(d[i]); if (v > pk) pk = v; } }
+    if (pk < 1e-5) { App.toast('This clip is silent'); return; }
+    const gn = Math.min(16, 0.999 / pk);
+    E.vol.setGain(gn);
+    App.toast('Normalized: clip volume ' + App.dbFmt(gn) + ' (peak at 0 dB)');
   }
 
   // ---------- playing the clip ----------
@@ -336,25 +382,63 @@ const EditClip = (() => {
     pv.onclick = () => { Wp.preview = !Wp.preview; wRefresh(); if (Wp.player) wPlay(); };
     r1.append(pv);
     const lab = t => el('span', { class: 'lab', text: t });
-    const val = (k, t, on) => { const b = el('button', { class: 'ib', style: 'border-color:#c3adff;font-weight:700;min-width:76px', text: t }); if (on) b.onclick = on; Wp.v[k] = b; return b; };
+    const val = (k, t, on) => { const b = el('button', { class: 'ib', style: 'border-color:#c3adff;font-weight:700;min-width:76px;white-space:nowrap', text: t }); if (on) b.onclick = on; Wp.v[k] = b; return b; };
     const sg = v => (v >= 0 ? '+' : '−') + Math.abs(v), st = 12 * Math.log2(Wp.speed);
-    const texts = { semis: sg(Wp.semis), cents: sg(Wp.cents), speed: (Wp.speed * 100).toFixed(1) + ' %', len: outDur().toFixed(2) + ' s', vpitch: `${st >= 0 ? '+' : '−'}${Math.abs(st).toFixed(2)} st`, spitch: sg(Wp.ssemis) + ' st' };
+    const texts = { semis: sg(Wp.semis), cents: sg(Wp.cents), speed: (Wp.speed * 100).toFixed(1) + ' %', len: outDur().toFixed(2) + ' s', vpitch: `${st >= 0 ? '+' : '−'}${Math.abs(st).toFixed(2)} st`, spitch: fmtPitch(Wp.ssemis) };
+    const pitchTap = () => pitchDialog(Wp.semis + Wp.cents / 100, v => { Wp.semis = Math.trunc(v); Wp.cents = Math.round((v - Wp.semis) * 100); wChanged(); });
     if (!rebuild) { for (const k in Wp.v) Wp.v[k].textContent = texts[k]; wDraw(); return; }
     if (Wp.tab === 'Pitch') {
-      r2.append(lab('Semitones'), App.repeatBtn('−', 'Down a semitone', () => { Wp.semis = Math.max(-24, Wp.semis - 1); wChanged(); }), val('semis', texts.semis), App.repeatBtn('+', 'Up a semitone', () => { Wp.semis = Math.min(24, Wp.semis + 1); wChanged(); }),
-        lab('Cents'), App.repeatBtn('−', 'Down 5 cents', () => { Wp.cents = Math.max(-95, Wp.cents - 5); wChanged(); }), val('cents', texts.cents), App.repeatBtn('+', 'Up 5 cents', () => { Wp.cents = Math.min(95, Wp.cents + 5); wChanged(); }),
+      r2.append(lab('Semitones'), App.repeatBtn('−', 'Down a semitone', () => { Wp.semis = Math.max(-24, Wp.semis - 1); wChanged(); }), val('semis', texts.semis, pitchTap), App.repeatBtn('+', 'Up a semitone', () => { Wp.semis = Math.min(24, Wp.semis + 1); wChanged(); }),
+        lab('Cents'), App.repeatBtn('−', 'Down 5 cents', () => { Wp.cents = Math.max(-95, Wp.cents - 5); wChanged(); }), val('cents', texts.cents, pitchTap), App.repeatBtn('+', 'Up 5 cents', () => { Wp.cents = Math.min(95, Wp.cents + 5); wChanged(); }),
         el('span', { class: 'info', text: 'Length stays the same' }));
     } else {
       const setSpeed = v => { Wp.speed = Math.min(4, Math.max(0.25, v)); wChanged(); };
       const lenStep = d => { const gr = Wp.grid, cur = Math.round(outDur() / spb() / gr), target = Math.max(1, cur + d) * gr; setSpeed(Wp.dur / (target * spb())); };
       r2.append(lab('Speed'), App.repeatBtn('−', 'Slower', () => setSpeed(Math.round(Wp.speed * 200 - 1) / 200)), val('speed', texts.speed, speedDialog), App.repeatBtn('+', 'Faster', () => setSpeed(Math.round(Wp.speed * 200 + 1) / 200)),
-        lab('Length'), App.repeatBtn('−', 'One grid step shorter', () => lenStep(-1)), val('len', texts.len), App.repeatBtn('+', 'One grid step longer', () => lenStep(1)), lab('Pitch'));
+        lab('Length'), App.repeatBtn('−', 'One grid step shorter', () => lenStep(-1)), val('len', texts.len, lengthDialog), App.repeatBtn('+', 'One grid step longer', () => lenStep(1)), lab('Pitch'));
       if (Wp.mode === 'Varispeed') { const sp = el('span', { class: 'lab', style: 'border:1px dashed #4a3d52;border-radius:9px;padding:8px 10px', text: texts.vpitch }); Wp.v.vpitch = sp; r2.append(sp); }
-      else r2.append(App.repeatBtn('−', 'Pitch down', () => { Wp.ssemis = Math.max(-24, Wp.ssemis - 1); wChanged(); }), val('spitch', texts.spitch), App.repeatBtn('+', 'Pitch up', () => { Wp.ssemis = Math.min(24, Wp.ssemis + 1); wChanged(); }));
+      else r2.append(App.repeatBtn('−', 'Pitch down', () => { Wp.ssemis = Math.max(-24, Math.round(Wp.ssemis) - 1); wChanged(); }), val('spitch', texts.spitch, () => pitchDialog(Wp.ssemis, v => { Wp.ssemis = v; wChanged(); })), App.repeatBtn('+', 'Pitch up', () => { Wp.ssemis = Math.min(24, Math.round(Wp.ssemis) + 1); wChanged(); }));
       const fitSeg = App.segBtns(['Add silence', 'Cut shorter'], Wp.fit, 'w', f => { Wp.fit = f; wChanged(); }); fitSeg.style.marginLeft = 'auto';
       r2.append(fitSeg);
     }
     wDraw();
+  }
+  const fmtPitch = v => { const s0 = Math.trunc(v), ct = Math.round((v - s0) * 100); return `${v < 0 ? '−' : '+'}${Math.abs(s0)} st${ct ? ' ' + Math.abs(ct) + ' ct' : ''}`; };
+  function numDialog(title, note, value, ok, check) {
+    App.dialog((d, close) => {
+      const i = el('input', { type: 'text', inputmode: 'decimal', value, style: 'font-size:20px;font-weight:700;text-align:center' });
+      i.addEventListener('focus', () => setTimeout(() => i.select(), 0));
+      const b = el('button', { class: 'primary', text: 'Set' });
+      const apply = () => { const v = parseFloat(i.value.replace(',', '.').replace('−', '-')); const msg = check(v); if (msg) { App.toast(msg); return; } close(); ok(v); };
+      b.onclick = apply; i.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); apply(); } });
+      const c = el('button', { text: 'Cancel' }); c.onclick = close;
+      d.append(el('h3', { text: title }), i, el('p', { class: 'note', text: note }), el('div', { class: 'btnrow' }, c, b));
+      setTimeout(() => i.focus(), 60);
+    });
+  }
+  function lengthDialog() {
+    numDialog('Length in seconds', `The original is ${Wp.dur.toFixed(2)} s. The speed follows from this.`, outDur().toFixed(2), v => { Wp.speed = Wp.dur / v; wChanged(); },
+      v => !(v >= Wp.dur / 4 && v <= Wp.dur * 4) ? `Between ${(Wp.dur / 4).toFixed(2)} and ${(Wp.dur * 4).toFixed(2)} s` : '');
+  }
+  function pitchDialog(cur, onSet) {
+    App.dialog((d, close) => {
+      let st = Math.trunc(cur), ct = Math.round((cur - st) * 100);
+      const box = (label, get, set, min, max) => {
+        const inp = el('input', { type: 'text', inputmode: 'decimal', style: 'width:80px;text-align:center;font-size:18px;font-weight:700' });
+        const paint = () => { inp.value = String(get()); };
+        inp.addEventListener('focus', () => setTimeout(() => inp.select(), 0));
+        inp.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); inp.blur(); } });
+        inp.onchange = () => { set(Math.max(min, Math.min(max, Math.round(parseFloat(inp.value.replace('−', '-')) || 0)))); paint(); };
+        const r = (t, dl) => { const b = App.repeatBtn(t, label + (dl > 0 ? ' up' : ' down'), () => { set(Math.max(min, Math.min(max, get() + dl))); paint(); }); b.style.width = '48px'; return b; };
+        const sign = el('button', { class: 'c', style: 'width:48px', text: '±' }); sign.onclick = () => { set(-get()); paint(); };
+        paint();
+        return el('div', { style: 'display:flex;align-items:center;gap:8px' }, el('span', { style: 'width:90px', text: label }), r('−', -1), inp, r('+', 1), sign);
+      };
+      const ok = el('button', { class: 'primary', text: 'Set pitch' }); ok.onclick = () => { close(); onSet(st + ct / 100); };
+      const z = el('button', { text: 'Reset to 0' }); z.onclick = () => { close(); onSet(0); };
+      const c = el('button', { text: 'Cancel' }); c.onclick = close;
+      d.append(el('h3', { text: 'Pitch' }), box('Semitones', () => st, v => { st = v; }, -24, 24), box('Cents', () => ct, v => { ct = v; }, -99, 99), el('div', { class: 'btnrow' }, c, z, ok));
+    });
   }
   function speedDialog() {
     App.dialog((d, close) => {
@@ -467,6 +551,7 @@ const EditClip = (() => {
   }
   const lenTxt = n => { const bars = Math.floor(n / P().bpb + 1e-9), beats = +(n - bars * P().bpb).toFixed(3); return [bars ? `${bars} bar${bars === 1 ? '' : 's'}` : '', beats ? `${beats} beat${beats === 1 ? '' : 's'}` : ''].filter(Boolean).join(' ') || '0 beats'; };
   window.addEventListener('resize', () => { if (Wp) wResize(); });
+  window.addEventListener('greddle-resize', () => { if (Wp) wResize(); });
 
-  return { open, get state() { return E; } };
+  return { open, restoreSaved, get state() { return E; } };
 })();

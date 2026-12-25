@@ -6,7 +6,7 @@ button{cursor:pointer}
 #app{position:fixed;inset:0;display:flex;flex-direction:column;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
 #main{flex:1;display:flex;min-height:0}
 #left{width:var(--headW);flex:none;display:flex;flex-direction:column;background:var(--side);border-right:1px solid var(--line)}
-#corner{height:40px;flex:none;display:flex;align-items:center;gap:5px;padding:0 4px 0 7px;border-bottom:1px solid var(--line);font-size:11px;color:var(--dim);white-space:nowrap}
+#corner{height:46px;flex:none;display:flex;align-items:center;gap:5px;padding:0 4px 0 7px;border-bottom:1px solid var(--line);font-size:11px;color:var(--dim);white-space:nowrap}
 #corner b{color:var(--ink)}
 .grow{flex:1}
 #zoomBtn{width:34px;height:32px;border-radius:7px;border:1px solid var(--line);background:var(--btn);padding:0;display:grid;place-items:center}
@@ -24,7 +24,7 @@ button{cursor:pointer}
 .head .dd{width:26px;height:32px;flex:none;border-radius:7px;border:1px solid var(--line);background:var(--btn);padding:0;display:grid;place-items:center}
 .head .dd svg{width:12px;height:12px;fill:none;stroke:var(--ink);stroke-width:1.6}
 .head.empty .num{color:var(--dim)}
-#right{flex:1;position:relative;min-width:0}
+#right{flex:1;position:relative;min-width:0;margin-right:14px}
 #cv{position:absolute;inset:0;width:100%;height:100%;touch-action:none;display:block}
 #bar{position:relative;height:56px;flex:none;display:flex;gap:4px;padding:5px 8px;border-top:1px solid var(--line);background:var(--panel)}
 #bar button{flex:1;border-radius:10px;border:1px solid var(--line);background:var(--btn);display:grid;place-items:center;padding:0}
@@ -106,7 +106,7 @@ input:focus,select:focus{outline:2px solid var(--play);outline-offset:1px}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 
 /* advanced import */
-.fsx .icv{flex:1;position:relative;min-height:0}
+.fsx .icv{flex:1;position:relative;min-height:0;margin:0 16px}
 .fsx canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none}
 .fsx .irow{height:50px;flex:none;display:flex;gap:8px;align-items:center;padding:0 10px;border-top:1px solid var(--line);background:var(--panel)}
 .fsx .irow.w{background:var(--side)}

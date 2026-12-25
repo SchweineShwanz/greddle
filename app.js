@@ -1,10 +1,10 @@
 // Greddle - arrangement screen, transport, projects, tags, quick import.
 'use strict';
-const VERSION = 'v0.3';
+const VERSION = 'v0.3.1';
 const $ = id => document.getElementById(id);
 const COLORS = ['#7fd4e0', '#c3adff', '#ffad73', '#9be39b', '#ff8a80', '#f2c94c', '#f28ad0', '#a0b4ff'];
 const DEFAULT_COLOR = '#b8aec0';
-const RULER_H = 40, R_H = 48, TAP_MOVE = 10, LONG_MS = 500, DOUBLE_MS = 280;
+const RULER_H = 46, R_H = 48, TAP_MOVE = 10, LONG_MS = 500, DOUBLE_MS = 280;
 
 const App = (() => {
   let P = null;                 // the open project (saved automatically)
@@ -366,7 +366,6 @@ const App = (() => {
     const sel = selClip && selClip.clip === c;
     g.strokeStyle = sel ? '#ffffff' : col; g.lineWidth = sel ? 2 : 1;
     roundRect(x1 + 1.5, py + .5, x2 - x1 - 3, ph - 1, 6); g.stroke(); g.lineWidth = 1;
-    if (sel && P.sel) { const a = Math.max(P.sel.a, c.start), b = Math.min(P.sel.b, c.start + c.len); if (b > a) { g.fillStyle = 'rgba(255,255,255,.14)'; g.fillRect(beatToX(a), py, (b - a) * V.ppb, ph); } }
     if (x2 - x1 > 40 && f) {
       g.fillStyle = '#f2edf4'; g.font = '600 11px system-ui, sans-serif'; g.textBaseline = 'top';
       g.save(); g.beginPath(); g.rect(x1, py, x2 - x1 - 4, 16); g.clip(); g.fillText((c.mute ? 'muted · ' : '') + f.name, Math.max(x1, 0) + 6, py + 3); g.restore();
@@ -388,17 +387,17 @@ const App = (() => {
       g.fillStyle = '#7fd4e0'; g.fillRect(xa - 2, 6, 4, RULER_H - 12); g.fillRect(xb - 2, 6, 4, RULER_H - 12);
     }
     const barPx = P.bpb * V.ppb; let every = 1; while (every * barPx < 30) every *= 2;
-    g.font = '600 12px system-ui, sans-serif'; g.textBaseline = 'top';
+    g.font = '700 14px system-ui, sans-serif'; g.textBaseline = 'top';
     for (let bar = Math.max(0, Math.floor(b0 / P.bpb)); bar * P.bpb <= b1; bar++) {
       const x = beatToX(bar * P.bpb);
-      g.fillStyle = '#4a3d52'; g.fillRect(Math.round(x), 22, 1, 18);
-      if (bar % every === 0) { g.fillStyle = '#f2edf4'; g.fillText(String(bar + 1), x + 4, 4); }
+      g.fillStyle = '#4a3d52'; g.fillRect(Math.round(x), 24, 1, RULER_H - 24);
+      if (bar % every === 0) { g.fillStyle = '#f2edf4'; g.fillText(String(bar + 1), x + 4, 5); }
     }
-    if (V.ppb >= 14) { g.fillStyle = '#3b3042'; for (let b = Math.ceil(b0); b <= b1; b++) if (b % P.bpb) g.fillRect(Math.round(beatToX(b)), 32, 1, 8); }
+    if (V.ppb >= 14) { g.fillStyle = '#3b3042'; for (let b = Math.ceil(b0); b <= b1; b++) if (b % P.bpb) g.fillRect(Math.round(beatToX(b)), RULER_H - 8, 1, 8); }
     g.fillStyle = P.loop.on ? '#ffcf5a' : '#8a7442';
-    g.fillRect(lx1, 12, 2, 28); g.fillRect(lx1 + 2, 14, 14, 12); g.fillRect(lx2 - 2, 12, 2, 28); g.fillRect(lx2 - 16, 14, 14, 12);
+    g.fillRect(lx1, 14, 2, RULER_H - 14); g.fillRect(lx1 + 2, 16, 14, 13); g.fillRect(lx2 - 2, 14, 2, RULER_H - 14); g.fillRect(lx2 - 16, 16, 14, 13);
     const sx = beatToX(P.songStart);
-    g.fillStyle = '#9be39b'; g.fillRect(sx, 0, 2, RULER_H); g.font = '700 10px system-ui, sans-serif'; g.fillText('S', sx + 4, 26);
+    g.fillStyle = '#9be39b'; g.fillRect(sx, 0, 2, RULER_H); g.font = '700 10px system-ui, sans-serif'; g.fillText('S', sx + 4, RULER_H - 15);
     const mx = beatToX(P.marker);
     g.fillStyle = '#f2edf4'; g.beginPath(); g.moveTo(mx - 7, RULER_H); g.lineTo(mx + 7, RULER_H); g.lineTo(mx, RULER_H - 10); g.closePath(); g.fill();
     g.strokeStyle = '#3b3042'; g.beginPath(); g.moveTo(0, RULER_H - .5); g.lineTo(W, RULER_H - .5); g.stroke();
@@ -412,10 +411,8 @@ const App = (() => {
     P.tracks.forEach(t => {
       const row = el('div', { class: 'head' + (selTrack === t ? ' sel' : ''), style: `height:${V.trackH}px` });
       const num = el('button', { class: 'num', style: `color:${colorOf(t)}` }, label(t), el('small', { text: t.name }));
-      num.onclick = () => {
-        if (isDouble('num' + t.id, 0, 0)) { selTrack = t; selClip = null; renderHeads(); draw(); const r = num.getBoundingClientRect(); clipMenu({ track: t, clip: null }, r.right + 4, r.top); return; }
-        selTrack = selTrack === t ? null : t; selClip = null; renderHeads(); draw();
-      };
+      longPress(num, () => { selTrack = t; selClip = null; renderHeads(); draw(); const r = num.getBoundingClientRect(); clipMenu({ track: t, clip: null }, r.right, r.top + 10); },
+        () => { selTrack = selTrack === t ? null : t; selClip = null; renderHeads(); draw(); });
       const ms = el('button', { class: 'ms' + (t.ms ? ' ' + t.ms : ''), 'aria-label': 'Normal, mute or solo', text: t.ms === 'm' ? 'M' : t.ms === 's' ? 'S' : '–' });
       ms.onclick = () => { remember(); t.ms = t.ms === '' ? 'm' : t.ms === 'm' ? 's' : ''; applyAll(); renderHeads(); draw(); dirty(); };
       const dd = el('button', { class: 'dd', 'aria-label': 'Track dropdown', html: '<svg viewBox="0 0 12 12"><path d="M2 4l4 4 4-4"/></svg>' });
@@ -424,10 +421,8 @@ const App = (() => {
     });
     const eh = el('div', { class: 'head empty' + (selTrack === 'empty' ? ' sel' : ''), style: `height:${V.trackH}px` });
     const en = el('button', { class: 'num', html: 'T–<small>empty</small>' });
-    en.onclick = () => {
-      if (isDouble('numE', 0, 0)) { selTrack = 'empty'; selClip = null; renderHeads(); draw(); const r = en.getBoundingClientRect(); clipMenu({ track: null, clip: null }, r.right + 4, r.top); return; }
-      selTrack = selTrack === 'empty' ? null : 'empty'; selClip = null; renderHeads(); draw();
-    };
+    longPress(en, () => { selTrack = 'empty'; selClip = null; renderHeads(); draw(); const r = en.getBoundingClientRect(); clipMenu({ track: null, clip: null }, r.right, r.top + 10); },
+      () => { selTrack = selTrack === 'empty' ? null : 'empty'; selClip = null; renderHeads(); draw(); });
     eh.append(en); box.append(eh);
   }
 
@@ -597,7 +592,16 @@ const App = (() => {
       if (!h) gest.long = setTimeout(() => { if (gest && gest.kind === 'rpending') { gest.kind = 'done'; rulerMenu(x); } }, LONG_MS);
     } else {
       gest = { kind: 'tpending', x0: x, y0: y, sx0: V.sx, sy0: V.sy };
-      gest.long = setTimeout(() => { if (gest && gest.kind === 'tpending') { gest.kind = 'done'; const h = hitClip(x, y); if (h && h.clip) { if (navigator.vibrate) navigator.vibrate(15); toggleMute(h); } } }, LONG_MS);
+      gest.long = setTimeout(() => {
+        if (!gest || gest.kind !== 'tpending') return;
+        gest.kind = 'done';
+        const h = hitClip(x, y), r = cv.getBoundingClientRect();
+        if (y < lanesTop()) return;
+        if (navigator.vibrate) navigator.vibrate(15);
+        if (h && h.clip) { selClip = h; selTrack = null; } else { selClip = null; selTrack = h ? h.track : 'empty'; }
+        renderHeads(); draw();
+        clipMenu(h && h.clip ? h : { track: h ? h.track : null, clip: null }, r.left + x, r.top + y);
+      }, LONG_MS);
     }
   });
   cv.addEventListener('pointermove', e => {
@@ -676,12 +680,7 @@ const App = (() => {
   function trackTap(x, y) {
     const h = hitClip(x, y);
     clearTimeout(tapTimer);
-    const r = cv.getBoundingClientRect();
-    if (h && h.clip && isDouble('clip' + h.clip.id, x, y)) { selClip = h; selTrack = null; renderHeads(); draw(); clipMenu(h, r.left + x + 10, r.top + y - 20); return; }
-    if (!(h && h.clip)) {
-      const lane = h ? 'lane' + h.track.id : (y >= lanesTop() ? 'laneE' : '');
-      if (lane && isDouble(lane, x, y)) { selClip = null; selTrack = h ? h.track : 'empty'; renderHeads(); draw(); clipMenu({ track: h ? h.track : null, clip: null }, r.left + x + 10, r.top + y - 20); return; }
-    }
+    if (h && h.clip && isDouble('clip' + h.clip.id, x, y)) { selClip = h; selTrack = null; toggleMute(h); return; }
     tapTimer = setTimeout(() => { selClip = h && h.clip ? (selClip && selClip.clip === h.clip ? null : h) : null; if (selClip) selTrack = null; renderHeads(); draw(); }, DOUBLE_MS);
   }
   function startPinch() {
@@ -858,14 +857,18 @@ const App = (() => {
   const lenTxt = n => { const bars = n / P.bpb; return Math.abs(bars - Math.round(bars)) < 1e-6 ? `${Math.round(bars)} bar${Math.round(bars) === 1 ? '' : 's'}` : `${+n.toFixed(2)} beat${n === 1 ? '' : 's'}`; };
   let clip = null; // the clipboard: { len, clips, name }
   function toggleMute(h) {
-    const r = rangeOf(h); if (!r) return;
-    const t = h.track; remember();
-    splitAt(t, r.a); splitAt(t, r.b);
-    const inside = t.clips.filter(c => c.start >= r.a - 1e-6 && cEnd(c) <= r.b + 1e-6);
-    if (!inside.length) return;
-    const all = inside.every(c => c.mute);
-    inside.forEach(c => { c.mute = !all; });
-    selClip = null; afterEdit(); toast(all ? 'Unmuted' : 'Muted');
+    if (!h.clip) return;
+    remember(); h.clip.mute = !h.clip.mute;
+    afterEdit(); toast(h.clip.mute ? 'Muted' : 'Unmuted');
+  }
+  // long press on a button (track numbers); a normal tap still does its own thing
+  function longPress(btn, onLong, onTap) {
+    let t = 0, fired = false, x0 = 0, y0 = 0;
+    btn.addEventListener('pointerdown', e => { fired = false; x0 = e.clientX; y0 = e.clientY; t = setTimeout(() => { fired = true; if (navigator.vibrate) navigator.vibrate(15); onLong(); }, LONG_MS); });
+    btn.addEventListener('pointermove', e => { if (Math.hypot(e.clientX - x0, e.clientY - y0) > TAP_MOVE) clearTimeout(t); });
+    ['pointerup', 'pointercancel', 'pointerleave'].forEach(ev => btn.addEventListener(ev, () => clearTimeout(t)));
+    btn.addEventListener('contextmenu', e => e.preventDefault());
+    btn.onclick = () => { if (!fired) onTap(); };
   }
   async function joinClips(t, a, b) {
     const list = clipsIn(t, a, b); if (list.length < 2) return;
@@ -879,41 +882,45 @@ const App = (() => {
       busy(false); afterEdit(); toast(`${list.length} clips joined into one`);
     } catch (e) { busy(false); toast('Join failed: ' + e.message); }
   }
-  function clipMenu(h, x, y) {
+  let popAt = 0;
+  function clipMenu(h, fx, fy) {
     if (!P) return;
-    closePop(); popOwner = 'clip';
-    const t = h.track, r = rangeOf(h), has = !!r && clipsIn(t, r.a, r.b).length > 0;
-    const title = !t ? 'T– · empty track' : h.clip ? `${label(t)} · ${(files.get(h.clip.file) || {}).name || t.name} · ${barsTxt(r.a, r.b)}${r.inSel ? ' (inside selection)' : ''}` : `${label(t)} · ${t.name}${r ? ' · ' + barsTxt(r.a, r.b) : ''}${r && r.inSel ? ' (selection)' : ' (whole track)'}`;
+    closePop(); popOwner = 'clip'; popAt = performance.now();
+    const t = h.track, c = h.clip;
+    const title = !t ? 'T– · empty track' : c ? `${label(t)} · ${(files.get(c.file) || {}).name || t.name} · ${barsTxt(c.start, cEnd(c))}` : `${label(t)} · ${t.name}`;
     const target = () => t || newTrack(clip ? clip.name : 'track', null);
     const done = msg => { closePop(); selClip = null; afterEdit(); if (msg) toast(msg); };
-    const b = (txt, ok, fn) => { const e = el('button', { text: txt }); if (!ok) e.disabled = true; e.onclick = () => { if (ok) fn(); }; return e; };
-    const outside = r && P.sel && (h.clip ? (h.clip.start < P.sel.a - 1e-6 || cEnd(h.clip) > P.sel.b + 1e-6) : t && t.clips.some(c => c.start < P.sel.a - 1e-6 || cEnd(c) > P.sel.b + 1e-6));
-    const joinR = P.sel ? { a: P.sel.a, b: P.sel.b } : h.clip ? null : r;
+    const b = (txt, ok, fn) => { const e = el('button', { text: txt }); if (!ok) e.disabled = true; e.onclick = () => { if (ok && performance.now() - popAt > 350) fn(); }; return e; };
     const at = P.sel ? P.sel.a : P.marker;
+    const inSel = P.sel ? P.tracks.some(tt => tt.clips.some(k => cEnd(k) > P.sel.a + 1e-6 && k.start < P.sel.b - 1e-6 && (k.start < P.sel.a - 1e-6 || cEnd(k) > P.sel.b + 1e-6))) : false;
+    const canSlice = c && P.marker > c.start + 1e-6 && P.marker < cEnd(c) - 1e-6;
+    const joinT = t && P.sel && clipsIn(t, P.sel.a, P.sel.b).length > 1;
     const grid = el('div', { class: 'grid2' },
-      b('Copy', has, () => { clip = { len: r.b - r.a, clips: copyRegion(t, r.a, r.b), name: t.name }; done(`Copied ${lenTxt(clip.len)}`); }),
-      b('Cut', has, () => { clip = { len: r.b - r.a, clips: copyRegion(t, r.a, r.b), name: t.name }; remember(); clearRegion(t, r.a, r.b); done(`Cut ${lenTxt(clip.len)}`); }),
+      b('Copy', !!c, () => { clip = { len: c.len, clips: copyRegion(t, c.start, cEnd(c)), name: t.name }; done(`Copied ${lenTxt(clip.len)}`); }),
+      b('Cut', !!c, () => { clip = { len: c.len, clips: copyRegion(t, c.start, cEnd(c)), name: t.name }; remember(); t.clips = t.clips.filter(k => k !== c); done(`Cut ${lenTxt(clip.len)}`); }),
       b('Paste', !!clip, () => { remember(); const tt = target(); placeClips(tt, clip.clips, at, clip.len); done(`Pasted onto ${label(tt)} at ${barsTxt(at, at + clip.len)}`); }),
-      b('Delete', has, () => { remember(); clearRegion(t, r.a, r.b); done('Deleted'); }),
+      b('Delete', !!c, () => { remember(); t.clips = t.clips.filter(k => k !== c); done('Clip deleted'); }),
+      b('Slice at marker', !!canSlice, () => { remember(); splitAt(t, P.marker); done('Sliced at the marker'); }),
+      b('Duplicate after', !!c, () => { remember(); placeClips(t, copyRegion(t, c.start, cEnd(c)), cEnd(c), c.len); done(`Duplicated after, at ${barsTxt(cEnd(c), cEnd(c) + c.len)}`); }),
       b('Fill selection', !!clip && !!P.sel, () => {
         remember(); const tt = target(), A = P.sel.a, B = P.sel.b;
         clearRegion(tt, A, B);
-        for (let s0 = A; s0 < B - 1e-6; s0 += clip.len) for (const c of clip.clips) { const part = sliceClip({ ...c, start: c.start + s0 }, s0, Math.min(B, s0 + clip.len)); if (part) tt.clips.push(part); }
+        for (let s0 = A; s0 < B - 1e-6; s0 += clip.len) for (const k of clip.clips) { const part = sliceClip({ ...k, start: k.start + s0 }, s0, Math.min(B, s0 + clip.len)); if (part) tt.clips.push(part); }
         tt.clips.sort(byStart); done(`Filled ${barsTxt(A, B)}`);
       }),
-      b('Keep selection only', !!outside, () => {
-        remember();
-        if (h.clip) { const k = sliceClip(h.clip, P.sel.a, P.sel.b); t.clips.splice(t.clips.indexOf(h.clip), 1, ...(k ? [k] : [])); }
-        else t.clips = t.clips.map(c => sliceClip(c, P.sel.a, P.sel.b)).filter(Boolean);
-        done('Kept only the selection');
+      b('Keep selection only', inSel, () => {
+        remember(); const A = P.sel.a, B = P.sel.b;
+        for (const tt of P.tracks) tt.clips = tt.clips.map(k => cEnd(k) > A + 1e-6 && k.start < B - 1e-6 ? sliceClip(k, A, B) : k).filter(Boolean);
+        done('Clips in the selection trimmed to it');
       }),
-      b('Join clips', !!joinR && clipsIn(t, joinR.a, joinR.b).length > 1, () => { closePop(); joinClips(t, joinR.a, joinR.b); }),
-      b('Edit clip…', !!h.clip, () => { closePop(); EditClip.open(t, h.clip); }),
-      b('Mute selection', has, () => { closePop(); toggleMute(h); }),
-      b('Duplicate after', has, () => { remember(); placeClips(t, copyRegion(t, r.a, r.b), r.b, r.b - r.a); done(`Duplicated after, at ${barsTxt(r.b, 2 * r.b - r.a)}`); }));
+      b('Join clips', !!joinT, () => { closePop(); joinClips(t, P.sel.a, P.sel.b); }),
+      b('Edit clip…', !!c, () => { closePop(); EditClip.open(t, c); }));
     pop.append(el('div', { class: 'note', style: 'font-size:13px;color:#ab9fb2', text: title }), grid,
-      el('div', { class: 'note', text: clip ? `Clipboard: ${lenTxt(clip.len)} from ${clip.name}` : 'Tap = select · Long press = mute' }));
-    showPop(x, y, 340);
+      el('div', { class: 'note', text: (clip ? `Clipboard: ${lenTxt(clip.len)} from ${clip.name} · ` : '') + 'Double tap a clip = mute' }));
+    // right of the finger; flips to the left of it when there is no room
+    const W = 340, gap = 16;
+    let px = fx + gap; if (px + W > window.innerWidth - 8) px = fx - W - gap;
+    showPop(px, fy - 30, W);
   }
 
   // ---------- insert or remove bars (all tracks) ----------
@@ -1144,11 +1151,31 @@ const App = (() => {
     if (e.code === 'Space') { e.preventDefault(); T.playing ? pause() : play(); }
   });
   document.addEventListener('pointerdown', e => { if (!pop.contains(e.target) && !e.target.closest('#zoomBtn') && !e.target.closest('.dd') && !e.target.closest('#pList') && !e.target.closest('#dlg') && !e.target.closest('#dim')) closePop(); }, true);
-  // redraw after coming back from the file picker or another app (fixes the leftover image)
-  const refresh = () => { if (P) { resize(); } };
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { wake(); setTimeout(refresh, 50); } });
-  window.addEventListener('focus', () => setTimeout(refresh, 50));
+  // redraw after coming back from the file picker or another app. The phone's bars can still be
+  // showing for a moment, so measure again a few times (fixes the dark band after returning).
+  const refresh = () => { if (P) { resize(); } window.dispatchEvent(new Event('greddle-resize')); };
+  const refreshSoon = () => [50, 300, 800, 1600].forEach(ms => setTimeout(refresh, ms));
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { wake(); refreshSoon(); } else save(); });
+  window.addEventListener('focus', refreshSoon);
   window.addEventListener('resize', refresh);
+  if (window.visualViewport) window.visualViewport.addEventListener('resize', refresh);
+  window.addEventListener('orientationchange', refreshSoon);
+
+  // ---------- back swipe: closes what is open, or asks to swipe again before leaving ----------
+  let backAt = 0;
+  function closeTop() {
+    if (!$('dlg').classList.contains('hidden')) { $('dlg').classList.add('hidden'); $('dim').classList.add('hidden'); $('dlg').innerHTML = ''; return true; }
+    if (!pop.classList.contains('hidden')) { closePop(); return true; }
+    for (const id of ['imp', 'warp', 'edit', 'projects', 'menu']) if (!$(id).classList.contains('hidden')) { const b = $(id).querySelector('.back'); if (b) b.click(); else $(id).classList.add('hidden'); return true; }
+    return false;
+  }
+  history.pushState({ greddle: 1 }, '');
+  window.addEventListener('popstate', () => {
+    if (closeTop()) { history.pushState({ greddle: 1 }, ''); return; }
+    const n = performance.now();
+    if (n - backAt < 2500) { history.back(); return; }
+    backAt = n; toast('Swipe again to leave Greddle'); history.pushState({ greddle: 1 }, '');
+  });
 
   // ---------- start ----------
   async function start() {
@@ -1159,6 +1186,7 @@ const App = (() => {
     if (!p) { const all = (await DB.allProjects()).sort((a, b) => b.modified - a.modified); p = all[0] || await makeDemo(); }
     await openProject(p);
     busy(false); updateBar(); wake();
+    EditClip.restoreSaved();
     if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
   }
   start().catch(e => { busy(false); toast('Start failed: ' + e.message); console.error(e); });
