@@ -1,6 +1,6 @@
 // Greddle - arrangement screen, transport, projects, tags, quick import.
 'use strict';
-const VERSION = 'v0.4.1';
+const VERSION = 'v0.4.2';
 const $ = id => document.getElementById(id);
 const COLORS = ['#7fd4e0', '#c3adff', '#ffad73', '#9be39b', '#ff8a80', '#f2c94c', '#f28ad0', '#a0b4ff'];
 const DEFAULT_COLOR = '#b8aec0';
@@ -1009,17 +1009,14 @@ const App = (() => {
     closePop(); popOwner = 'rec'; popAt = performance.now();
     const r = shownRec();
     const b = (txt, ok, fn) => { const e = el('button', { text: txt }); if (!ok) e.disabled = true; e.onclick = () => { if (ok && performance.now() - popAt > 350) { closePop(); fn(); } }; return e; };
-    const gear = el('button', { class: 'pen', 'aria-label': 'Audio settings', html: '<svg viewBox="0 0 18 18" style="width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.5"><circle cx="9" cy="9" r="2.6"/><path d="M9 1.8v2.4M9 13.8v2.4M1.8 9h2.4M13.8 9h2.4M3.9 3.9l1.7 1.7M12.4 12.4l1.7 1.7M3.9 14.1l1.7-1.7M12.4 5.6l1.7-1.7"/></svg>' });
+    const gear = el('button', { class: 'pen', 'aria-label': 'Audio settings', html: '<svg viewBox="0 0 18 18" style="width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.5"><path d="M7.7 1.8h2.6l.4 2.1 1.3.7 2-.8 1.3 2.2-1.6 1.4v1.5l1.6 1.4-1.3 2.2-2-.8-1.3.7-.4 2.1H7.7l-.4-2.1-1.3-.7-2 .8-1.3-2.2 1.6-1.4V7.4L2.7 6l1.3-2.2 2 .8 1.3-.7z"/><circle cx="9" cy="9" r="2.3"/></svg>' });
     gear.onclick = () => { closePop(); Rec.settings(); };
     const bin = el('button', { class: 'pen', style: 'color:#ff8a80;border-color:#ff8a8055', 'aria-label': 'Move this recording to the trash', html: '<svg viewBox="0 0 18 18" style="width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.5"><path d="M3.5 5h11M7 5V3h4v2M5 5l.8 10h6.4L13 5M7.5 8v5M10.5 8v5"/></svg>' });
     bin.onclick = () => { if (!r) return; closePop(); trashRec(r); };
     if (!r) bin.disabled = true;
     pop.append(el('div', { class: 'thead' }, el('span', { class: 'tn', style: 'color:' + REC_COLOR, text: r ? recName(r) + (r.loop ? ` · take ${r.loop.take + 1}/${r.loop.n}` : '') : 'R · Recording track' }), bin, gear));
     if (r) pop.append(fader('Volume', r.vol ?? 1, v => { r.vol = v; applyRec(); dirty(); }));
-    const place = el('button', { class: 'danger', style: 'min-height:48px;font-size:16px', text: '↓  Place on track' });
-    if (!r) place.disabled = true;
-    place.onclick = () => { if (r && performance.now() - popAt > 350) { closePop(); placeRec(r); } };
-    pop.append(place, b('Select recording…', P.recordings.length > 0, () => Recs.open()));
+    pop.append(b('Select recording…', P.recordings.length > 0, () => Recs.open()));
     showPop(x, y, 330);
   }
   function trashRec(r) {
