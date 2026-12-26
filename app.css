@@ -144,6 +144,7 @@ button.val.tap{min-height:34px!important;width:auto!important;min-width:64px;pad
 #recs .rbody{flex:1;display:flex;min-height:0}
 #recs .rheads{width:124px;flex:none;position:relative;overflow:hidden;background:var(--side);border-right:1px solid var(--line)}
 #recs .rheads .inner{position:absolute;left:0;right:0;top:46px}
+#recs .irow .sl2{max-width:none}
 #recs .rhead{display:flex;align-items:center;gap:4px;padding:0 5px;border-bottom:1px solid var(--line);height:52px}
 #recs .rhead.sel{background:#3a2228}
 #recs .rhead .num{flex:1;text-align:left;background:none;border:0;padding:0 2px;font-weight:700;font-size:14px;display:flex;flex-direction:column;align-items:flex-start;justify-content:center;height:100%;overflow:hidden;min-height:0}
@@ -165,3 +166,7 @@ button.val.tap{min-height:34px!important;width:auto!important;min-width:64px;pad
 #scrollInd{position:absolute;left:0;width:3px;pointer-events:none;z-index:2}
 #scrollThumb{position:absolute;left:0;right:0;background:rgba(242,237,244,.22);border-radius:2px}
 .hidden{display:none!important}
+.head.member{background:#1b1420}
+.head.grp .num{font-style:normal}
+.head.member .num{padding-left:6px}
+#arrange .ahandle{border-radius:9px;border:1px solid #3b3042;background:#2e2433}

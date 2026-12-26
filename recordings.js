@@ -27,11 +27,11 @@ const Recs = (() => {
     if (!selRec()) p.rec.shown = list()[0] && list()[0].id;
     build();
     $('recs').classList.remove('hidden');
-    applySong();
+    App.setRecsMode(true); applySong();
     requestAnimationFrame(resize);
   }
   function close() {
-    App.stop(); App.setSongGain(1); closeMenu();
+    App.stop(); App.setSongGain(1); App.setRecsMode(false); closeMenu();
     $('recs').classList.add('hidden'); $('recs').innerHTML = ''; S = null;
     App.renderHeads(); App.draw(); App.dirty();
   }
@@ -39,32 +39,32 @@ const Recs = (() => {
 
   function build() {
     const box = $('recs'); box.innerHTML = '';
-    const top = el('div', { class: 'mtop' });
-    const bk = el('button', { class: 'back', text: '‹', 'aria-label': 'Back' }); bk.onclick = close;
-    S.tagBtn = el('button', { class: 'c' }); S.tagBtn.onclick = tagMenu;
-    S.sortBtn = el('button', { class: 'c' }); S.sortBtn.onclick = sortMenu;
-    top.append(bk, el('h1', { text: 'Select recording' }), S.tagBtn, S.sortBtn);
+    // open top: the ruler starts right at the top; options at the bottom, transport and volumes above them
+    const bk = el('button', { class: 'ib back', style: 'width:42px', 'aria-label': 'Back', html: '<svg viewBox="0 0 16 16" style="width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.8"><path d="M10 3L5 8l5 5"/></svg>' }); bk.onclick = close;
+    S.tagBtn = el('button', { class: 'ib' }); S.tagBtn.onclick = tagMenu;
+    S.sortBtn = el('button', { class: 'ib' }); S.sortBtn.onclick = sortMenu;
     const body = el('div', { class: 'rbody' });
     S.heads = el('div', { class: 'inner' });
-    const hw = el('div', { class: 'rheads' }, S.heads);
+    S.count = el('div', { style: 'position:absolute;left:0;right:0;top:0;height:46px;display:flex;align-items:center;padding:0 10px;font-size:12px;color:#ab9fb2;border-bottom:1px solid var(--line);background:var(--side);z-index:1' });
+    const hw = el('div', { class: 'rheads' }, S.heads, S.count);
     const area = el('div', { class: 'rcv' }); cv = el('canvas'); area.append(cv); g = cv.getContext('2d');
     body.append(hw, area);
-    const bar = el('div', { class: 'irow' }), faders = el('div', { class: 'irow w' });
+    const bar = el('div', { class: 'irow w' }), faders = el('div', { class: 'irow' });
     S.playBtn = el('button', { class: 'ib', html: ICON.play, 'aria-label': 'Play or pause' });
-    S.playBtn.onclick = async () => { if (App.T.playing) App.pause(); else { await App.play(S.sel ? S.sel.a : S.marker); anim(); } paintBar(); };
+    S.playBtn.onclick = async () => { if (App.T.playing) App.pause(); else { await App.play(S.sel ? S.sel.a : S.marker, null, true); anim(); } paintBar(); };
     const st = el('button', { class: 'ib', html: ICON.stop, 'aria-label': 'Stop' }); st.onclick = () => { App.stop(); paintBar(); draw(); };
     S.mBtn = el('button', { class: 'ib', style: 'width:44px;font-weight:800', 'aria-label': 'Mute the song' }); S.mBtn.onclick = () => { S.songMute = !S.songMute; applySong(); paintBar(); };
     const song = App.fader('Song', S.songVol, v => { S.songVol = v; if (S.songMute) { S.songMute = false; paintBar(); } applySong(); });
     song.className = 'sl2';
     S.recVol = el('div', { class: 'sl2' });
-    const place = el('button', { class: 'ib danger', text: 'Place on track' });
+    const place = el('button', { class: 'ib danger', style: 'white-space:nowrap;display:inline-flex;align-items:center;gap:6px', html: '<svg viewBox="0 0 18 18" style="width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;vertical-align:-4px"><path d="M9 3v10M4.5 8.5L9 13l4.5-4.5M4 15.5h10"/></svg> Place' });
     place.onclick = () => { const r = selRec(); if (!r) return; const t = App.placeRec(r, S.sel); if (t) App.toast(`${App.label(r)} placed on ${App.label(t)}. Close this screen to see it.`); };
     S.clickBtn = el('button', { class: 'ib', html: '<svg viewBox="0 0 18 18" style="width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.6"><path d="M6 16h6L10 3H8zM9 11l5-6"/></svg>', 'aria-label': 'Metronome on or off' });
     S.clickBtn.onclick = () => { App.toggleClick(); paintBar(); };
     place.style.marginLeft = 'auto';
-    faders.append(song, S.recVol);
-    bar.append(S.playBtn, st, S.mBtn, S.clickBtn, place);
-    box.append(top, body, faders, bar);
+    faders.append(S.playBtn, st, S.clickBtn, el('span', { style: 'width:8px' }), S.mBtn, song, S.recVol);
+    bar.append(bk, S.tagBtn, S.sortBtn, place);
+    box.append(body, faders, bar);
     gestures();
     paint();
   }
@@ -75,6 +75,7 @@ const Recs = (() => {
     S.sortBtn.textContent = `Sort: ${S.sort} ▾`;
     S.heads.innerHTML = '';
     S.heads.style.transform = `translateY(${-S.sy}px)`;
+    S.count.textContent = list().length + ' recordings';
     const cur = P().rec.shown;
     for (const r of list()) {
       const tag = App.tagOf(r), col = tag ? tag.color : '#ab9fb2';
@@ -98,8 +99,9 @@ const Recs = (() => {
     const r = selRec();
     if (r) { const f = App.fader('Recording', r.vol ?? 1, v => { r.vol = v; App.applyAll(); App.dirty(); }); f.className = 'sl2'; S.recVol.append(...f.childNodes); }
   }
-  function choose(r) { P().rec.shown = r.id; App.applyAll(); closeMenu(); paint(); if (App.T.playing) { App.pause(); App.play(); } }
-  function jumpTo(r) { S.sx = Math.max(0, r.start * S.ppb - 40); choose(r); }
+  function choose(r) { P().rec.shown = r.id; App.applyAll(); closeMenu(); paint(); if (App.T.playing) { App.pause(); App.play(null, null, true); } }
+  // double tap: view and marker to the start of that recording
+  function jumpTo(r) { S.sx = Math.max(0, r.start * S.ppb - 40); S.marker = r.start; S.sel = null; if (App.T.playing) App.stop(); choose(r); }
 
   // ---------- menus ----------
   function pick(title, items) {
@@ -118,7 +120,7 @@ const Recs = (() => {
   function sortMenu() { pick('Sort', [['newest', S.sort === 'newest', () => { S.sort = 'newest'; paint(); }], ['oldest', S.sort === 'oldest', () => { S.sort = 'oldest'; paint(); }], ['name', S.sort === 'name', () => { S.sort = 'name'; paint(); }]]); }
   let menu = null;
   function closeMenu() { if (menu) { menu.remove(); menu = null; } }
-  function recMenu(r, anchor) {
+  function recMenu(r, anchor, fx, fy) {
     if (menu && menu.dataset.id === r.id) { closeMenu(); return; }
     closeMenu();
     menu = el('div', { class: 'rmenu' }); menu.dataset.id = r.id;
@@ -138,8 +140,9 @@ const Recs = (() => {
       r.trashed ? b('Restore from trash', () => { closeMenu(); delete r.trashed; App.applyAll(); App.dirty(); paint(); App.toast(`${App.label(r)} is back`); }) :
         b('Move to trash', () => { closeMenu(); App.trashRec(r); paint(); }, 'danger'),
       b(r.archived ? 'Unarchive' : 'Archive', () => { closeMenu(); r.archived = !r.archived; if (r.archived && P().rec.shown === r.id) { const n = list()[0]; P().rec.shown = n ? n.id : null; } App.applyAll(); App.dirty(); paint(); App.toast(r.archived ? `${App.label(r)} archived. It is never deleted; “Also show archived” brings it back.` : `${App.label(r)} is back`); })));
-    const ar = anchor.getBoundingClientRect();
-    menu.style.left = Math.min(window.innerWidth - 330, ar.right + 6) + 'px';
+    const ar = anchor ? anchor.getBoundingClientRect() : { right: fx + 10, top: fy - 30 };
+    let left = ar.right + 6; if (!anchor && left + 330 > window.innerWidth) left = fx - 340;
+    menu.style.left = Math.max(4, Math.min(window.innerWidth - 330, left)) + 'px';
     menu.style.top = Math.max(4, Math.min(window.innerHeight - 260, ar.top)) + 'px';
     $('recs').append(menu);
   }
@@ -202,7 +205,7 @@ const Recs = (() => {
 
   // ---------- gestures ----------
   function gestures() {
-    const pts = new Map(); let gs = null;
+    const pts = new Map(); let gs = null, lastTap = {};
     const snap = b => Math.max(0, Math.round(b) );
     cv.addEventListener('pointerdown', e => {
       cv.setPointerCapture(e.pointerId); closeMenu();
@@ -210,6 +213,7 @@ const Recs = (() => {
       if (pts.size === 2) { const [p1, p2] = [...pts.values()]; gs = { k: 'pinch', d0: Math.abs(p1.x - p2.x) || 1, ppb0: S.ppb, b: xb((p1.x + p2.x) / 2), mx: (p1.x + p2.x) / 2 }; return; }
       const x = e.offsetX, y = e.offsetY;
       gs = { k: y < RH ? 'rpend' : 'tpend', x0: x, y0: y, sx0: S.sx, sy0: S.sy };
+      if (y >= RH) { const g0 = gs; gs.long = setTimeout(() => { if (gs === g0 && gs.k === 'tpend') { const r = list()[Math.floor((y - RH + S.sy) / LANE)]; if (r) { if (navigator.vibrate) navigator.vibrate(15); const rr = cv.getBoundingClientRect(); recMenu(r, null, rr.left + x, rr.top + y); } gs.k = 'done'; } }, 500); }
     });
     cv.addEventListener('pointermove', e => {
       if (!pts.has(e.pointerId) || !gs) return;
@@ -218,7 +222,7 @@ const Recs = (() => {
       if (gs.k === 'pinch') { const [p1, p2] = [...pts.values()]; if (!p2) return; S.ppb = Math.min(400, Math.max(0.6, gs.ppb0 * (Math.abs(p1.x - p2.x) || 1) / gs.d0)); S.sx = Math.max(0, gs.b * S.ppb - gs.mx); draw(); return; }
       if (gs.k === 'rpend' && far) { gs.k = 'select'; gs.anchor = snap(xb(gs.x0)); }
       if (gs.k === 'select') { const b = snap(xb(x)); S.sel = b === gs.anchor ? null : { a: Math.min(b, gs.anchor), b: Math.max(b, gs.anchor) }; if (S.sel) S.marker = S.sel.a; draw(); return; }
-      if (gs.k === 'tpend' && far) gs.k = 'scroll';
+      if (gs.k === 'tpend' && far) { gs.k = 'scroll'; clearTimeout(gs.long); }
       if (gs.k === 'scroll') {
         S.sx = Math.max(0, gs.sx0 - (x - gs.x0));
         S.sy = Math.max(0, Math.min(Math.max(0, list().length * LANE - (H - RH) + 20), gs.sy0 - (y - gs.y0)));
@@ -230,7 +234,11 @@ const Recs = (() => {
       if (!gs) return;
       if (gs.k === 'pinch') { if (!pts.size) gs = null; return; }
       if (gs.k === 'rpend') { S.marker = snap(xb(gs.x0)); S.sel = null; draw(); }
-      if (gs.k === 'tpend') { const r = list()[Math.floor((gs.y0 - RH + S.sy) / LANE)]; if (r) choose(r); }
+      clearTimeout(gs.long);
+      if (gs.k === 'tpend') {
+        const r = list()[Math.floor((gs.y0 - RH + S.sy) / LANE)];
+        if (r) { const n = performance.now(); if (lastTap.id === r.id && n - lastTap.t < 300) { jumpTo(r); lastTap = {}; } else { lastTap = { id: r.id, t: n }; choose(r); } }
+      }
       gs = null;
     };
     cv.addEventListener('pointerup', end); cv.addEventListener('pointercancel', end);

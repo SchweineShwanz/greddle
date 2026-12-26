@@ -1,6 +1,6 @@
 // Greddle - arrangement screen, transport, projects, tags, quick import.
 'use strict';
-const VERSION = 'v0.4.2';
+const VERSION = 'v0.5';
 const $ = id => document.getElementById(id);
 const COLORS = ['#7fd4e0', '#c3adff', '#ffad73', '#9be39b', '#ff8a80', '#f2c94c', '#f28ad0', '#a0b4ff'];
 const DEFAULT_COLOR = '#b8aec0';
@@ -17,7 +17,9 @@ const App = (() => {
   const tagOf = t => P.tags.find(x => x.id === t.tag) || null;
   const REC_COLOR = '#ff8a80';
   const colorOf = t => t.id === 'R' ? REC_COLOR : (tagOf(t) || { color: DEFAULT_COLOR }).color;
-  const label = t => t.kind + String(t.num).padStart(2, '0');
+  // T01…T99, then TAA, TAB… (same for L, G and R)
+  const numStr = n => n <= 99 ? String(n).padStart(2, '0') : String.fromCharCode(65 + Math.floor((n - 100) / 26) % 26) + String.fromCharCode(65 + (n - 100) % 26);
+  const label = t => t.kind + numStr(t.num);
   let toastT = 0;
   function toast(msg) { const el = $('toast'); el.textContent = msg; el.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => el.classList.remove('on'), 2400); }
   function busy(on, text) { $('busy').classList.toggle('hidden', !on); if (text) $('busyText').textContent = text; }
@@ -47,7 +49,7 @@ const App = (() => {
   // ---------- project ----------
   function newProjectData(name, bpm, bpb, rate) {
     return { id: Media.uid('p'), name, bpm, bpb, rate, created: Date.now(), modified: Date.now(), tracks: [], tags: [], songStart: 0, marker: 0,
-      loop: { on: false, start: 0, end: bpb * 4 }, sel: null, grid: 'flex', nextTrack: 1, nextClip: 1, view: null, recordings: [], nextRec: 1, rec: { shown: null, ms: '' } };
+      loop: { on: false, start: 0, end: bpb * 4 }, sel: null, grid: 'flex', nextTrack: 1, nums: { T: 1, L: 1, G: 1 }, nextClip: 1, view: null, recordings: [], nextRec: 1, rec: { shown: null, ms: '' } };
   }
   async function openProject(p) {
     halt(); T.paused = false;
@@ -60,6 +62,7 @@ const App = (() => {
     if (!P.recordings) P.recordings = [];
     if (!P.nextRec) P.nextRec = 1;
     if (!P.rec) P.rec = { shown: null, ms: '' };
+    if (!P.nums) P.nums = { T: P.nextTrack || 1, L: 1, G: 1 };
     for (const r of P.recordings) if (!files.has(r.file)) { const f = await DB.getFile(r.file); if (f) files.set(r.file, f); }
     await Rec.recover(P);
     if (P.view) Object.assign(V, P.view);
@@ -78,11 +81,12 @@ const App = (() => {
     $('mMeas').value = String(P.bpb);
   }
   function newTrack(name, tagId) {
-    const t = { id: Media.uid('t'), kind: 'T', num: P.nextTrack++, name, tag: tagId || null, vol: 1, pan: 0, ms: '', clips: [] };
+    const t = { id: Media.uid('t'), kind: 'T', num: nextNum('T'), name, tag: tagId || null, vol: 1, pan: 0, ms: '', clips: [] };
     P.tracks.push(t);
     applyTrack(t);
     return t;
   }
+  const nextNum = k => P.nums[k]++;
   function addClip(t, fileId, start, len, offset = 0) { const c = { id: P.nextClip++, file: fileId, start, len, offset, gain: 1, env: null, mute: false }; t.clips.push(c); t.clips.sort(byStart); return c; }
   const byStart = (a, b) => a.start - b.start;
   function songEnd() { let e = 0; for (const t of P.tracks) for (const c of t.clips) e = Math.max(e, c.start + c.len); return e; }
@@ -142,7 +146,7 @@ const App = (() => {
   const contentBeats = () => Math.max(songEnd() + P.bpb * 8, 64);
   function clampScroll() {
     V.sx = Math.min(Math.max(0, V.sx), Math.max(0, contentBeats() * V.ppb - V.w + 60));
-    V.sy = Math.min(Math.max(0, V.sy), Math.max(0, (P.tracks.length + 1) * V.trackH - lanesH() + 40));
+    V.sy = Math.min(Math.max(0, V.sy), Math.max(0, (lanes().length + 1) * V.trackH - lanesH() + 40));
   }
   const minTrackH = () => 40, maxTrackH = () => Math.max(60, Math.floor(lanesH() / 2));
   function gridUnit() {
@@ -156,10 +160,24 @@ const App = (() => {
   function fit(a, b) { if (b <= a) return; V.ppb = Math.min(400, Math.max(0.6, (V.w - 40) / (b - a))); V.sx = a * V.ppb - 20; clampScroll(); renderHeads(); draw(); dirty(); }
 
   // ---------- mute / solo ----------
-  const anySolo = () => P.tracks.some(t => t.ms === 's') || P.rec.ms === 's';
-  let songGain = 1, recording = false;
-  function applyTrack(t) { const audible = t.ms === 'm' ? false : (anySolo() ? t.ms === 's' : true); Engine.setTrack(t.id, audible ? t.vol * songGain : 0, t.pan); }
-  function applyRec() { const r = shownRec(), audible = !recording && r && P.rec.ms !== 'm' && (!anySolo() || P.rec.ms === 's'); Engine.setTrack('R', audible ? r.vol ?? 1 : 0, 0); }
+  // the lanes on screen: tracks and groups; a group's tracks only when the group is open
+  const groupOf = t => t.group ? P.tracks.find(x => x.id === t.group) : null;
+  const membersOf = g => P.tracks.filter(t => t.group === g.id);
+  function lanes() { return P.tracks.filter(t => { const g = groupOf(t); return !g || g.open; }); }
+  // solo works on the top level (tracks outside groups, groups, R); inside an open group the tracks can solo among themselves
+  let songGain = 1, recording = false, recsMode = false;
+  const topSolo = () => P.tracks.some(t => !t.group && t.ms === 's') || (!recsMode && P.rec.ms === 's');
+  const anySolo = topSolo;
+  const topAudible = x => x.ms === 'm' ? false : (topSolo() ? x.ms === 's' : true);
+  function applyTrack(t) {
+    if (t.kind === 'G') { membersOf(t).forEach(applyTrack); return; }
+    const g = groupOf(t);
+    let audible, gain = t.vol * songGain;
+    if (g) { const ms = membersOf(g), inSolo = ms.some(m => m.ms === 's'); audible = topAudible(g) && t.ms !== 'm' && (!inSolo || t.ms === 's'); gain *= g.vol; }
+    else audible = topAudible(t);
+    Engine.setTrack(t.id, audible ? gain : 0, t.pan);
+  }
+  function applyRec() { const r = shownRec(), audible = !recording && r && (recsMode || (P.rec.ms !== 'm' && (!topSolo() || P.rec.ms === 's'))); Engine.setTrack('R', audible ? r.vol ?? 1 : 0, 0); }
   const applyAll = () => { P.tracks.forEach(applyTrack); applyRec(); };
   // the recording track: shows (and plays) one recording, by default the newest
   const shownRec = () => P && P.recordings.find(r => r.id === P.rec.shown && r.status !== 'recording') || null;
@@ -187,7 +205,8 @@ const App = (() => {
     if (!pass) return T.pos;
     return Math.max(pass.from, Math.min(pass.end, bAt(pass, heard)));
   }
-  function passEnd(from) { return P.loop.on ? P.loop.end : Infinity; } // without loop: keeps playing until Stop
+  const loopActive = () => P.loop.on && !T.noLoop;
+  function passEnd(from) { return loopActive() ? P.loop.end : Infinity; } // without loop: keeps playing until Stop
   function addPass(from, time) { T.passes.push({ from, end: passEnd(from), time, sched: from, done: new Set() }); if (T.passes.length > 4) T.passes.shift(); }
 
   // the pieces of audio needed for beats a..b of one pass
@@ -239,7 +258,7 @@ const App = (() => {
     if (!T.playing) return;
     const now = Engine.now(), horizon = now + 1.0;
     let last = T.passes[T.passes.length - 1];
-    while (P.loop.on && tAt(last, last.end) < horizon + 0.5) { addPass(P.loop.start, tAt(last, last.end)); last = T.passes[T.passes.length - 1]; }
+    while (loopActive() && tAt(last, last.end) < horizon + 0.5) { addPass(P.loop.start, tAt(last, last.end)); last = T.passes[T.passes.length - 1]; }
     for (const p of T.passes) {
       if (p.sched >= p.end - 1e-9) continue;
       const until = Math.min(p.end, bAt(p, horizon));
@@ -251,10 +270,11 @@ const App = (() => {
       if (b > a) for (const q of pieces(a, b)) if (!Engine.cached(q.f, q.i)) Engine.load(q.f, q.i);
     }
   }
-  async function play(fromBeat, at) {
+  async function play(fromBeat, at, noLoop) {
     await Engine.resume();
+    T.noLoop = !!noLoop;
     let from = fromBeat != null ? fromBeat : T.paused ? T.pos : startPoint();
-    if (P.loop.on && (from < P.loop.start || from >= P.loop.end)) from = P.loop.start;
+    if (loopActive() && (from < P.loop.start || from >= P.loop.end)) from = P.loop.start;
     // load the first few seconds before starting
     const end = Math.min(passEnd(from), from + 4 / spb());
     await Promise.all(pieces(from, end).map(q => Engine.load(q.f, q.i)));
@@ -327,14 +347,17 @@ const App = (() => {
     g.restore();
     drawRecLane(W);
     g.save(); g.beginPath(); g.rect(0, top, W, H - top); g.clip();
-    P.tracks.forEach((t, i) => {
+    const L = lanes();
+    L.forEach((t, i) => {
       const y = top + i * V.trackH - V.sy;
       if (y > H || y + V.trackH < top) return;
       if (selTrack === t) { g.fillStyle = 'rgba(255,255,255,.04)'; g.fillRect(0, y, W, V.trackH); }
-      for (const c of t.clips) drawClip(t, c, y);
+      if (t.group) { g.fillStyle = 'rgba(255,255,255,.025)'; g.fillRect(0, y, W, V.trackH); }
+      if (t.kind === 'G') drawGroupLane(t, y);
+      else for (const c of t.clips) drawClip(t, c, y);
       g.strokeStyle = '#3b3042'; g.beginPath(); g.moveTo(0, y + V.trackH - 0.5); g.lineTo(W, y + V.trackH - 0.5); g.stroke();
     });
-    const ey = top + P.tracks.length * V.trackH - V.sy;
+    const ey = top + L.length * V.trackH - V.sy;
     g.fillStyle = '#8a7e91'; g.font = '12px system-ui, sans-serif'; g.textBaseline = 'middle';
     if (selTrack === 'empty') { g.fillStyle = 'rgba(255,255,255,.04)'; g.fillRect(0, ey, W, V.trackH); g.fillStyle = '#8a7e91'; }
     g.fillText('Empty track: paste or import here and it gets a number', 10, ey + Math.min(V.trackH, 40) / 2);
@@ -370,6 +393,17 @@ const App = (() => {
     g.restore();
   }
   const recName = r => label(r) + (r.name ? ' · ' + r.name : '');
+  // a closed group shows its tracks' clips as thin strips
+  function drawGroupLane(gt, y) {
+    const ms = membersOf(gt), n = Math.max(1, ms.length), py = y + 5, ph = V.trackH - 10, rh = Math.max(3, Math.min(10, (ph - 14) / n));
+    g.fillStyle = colorOf(gt) + '22'; roundRect(2, py, V.w - 4, ph, 6); g.fill();
+    ms.forEach((m, k) => {
+      g.fillStyle = colorOf(m) + (m.ms === 'm' ? '44' : 'aa');
+      for (const c of m.clips) { const x1 = beatToX(c.start), x2 = beatToX(c.start + c.len); if (x2 < 0 || x1 > V.w) continue; g.fillRect(x1 + 1, py + 14 + k * rh, Math.max(1, x2 - x1 - 2), rh - 1); }
+    });
+    g.fillStyle = '#f2edf4'; g.font = '600 11px system-ui, sans-serif'; g.textBaseline = 'top';
+    g.fillText(`${label(gt)} · ${gt.name} · ${ms.length} tracks${gt.open ? '' : ' (closed)'}`, 8, py + 2);
+  }
   function drawClip(t, c, y, hh, title) {
     const x1 = beatToX(c.start), x2 = beatToX(c.start + c.len);
     if (x2 < 0 || x1 > V.w) return;
@@ -452,14 +486,14 @@ const App = (() => {
     const rm = $('rMs'); rm.className = 'ms' + (P.rec.ms ? ' ' + P.rec.ms : ''); rm.textContent = P.rec.ms === 'm' ? 'M' : P.rec.ms === 's' ? 'S' : '–';
     const sr = shownRec(); $('rNum').innerHTML = 'R<small>' + (sr ? recName(sr) : 'Rec track') + '</small>';
     const box = $('heads'); box.innerHTML = ''; box.style.transform = `translateY(${-V.sy}px)`;
-    P.tracks.forEach(t => {
-      const row = el('div', { class: 'head' + (selTrack === t ? ' sel' : ''), style: `height:${V.trackH}px` });
+    lanes().forEach(t => {
+      const row = el('div', { class: 'head' + (selTrack === t ? ' sel' : '') + (t.group ? ' member' : '') + (t.kind === 'G' ? ' grp' : ''), style: `height:${V.trackH}px` + (t.group ? `;border-left:3px solid ${colorOf(groupOf(t))}` : '') });
       const num = el('button', { class: 'num', style: `color:${colorOf(t)}` }, label(t), el('small', { text: t.name }));
       num.onclick = () => { selTrack = selTrack === t ? null : t; selClip = null; renderHeads(); draw(); };
       const ms = el('button', { class: 'ms' + (t.ms ? ' ' + t.ms : ''), 'aria-label': 'Normal, mute or solo', text: t.ms === 'm' ? 'M' : t.ms === 's' ? 'S' : '–' });
       ms.onclick = () => { remember(); t.ms = t.ms === '' ? 'm' : t.ms === 'm' ? 's' : ''; applyAll(); renderHeads(); draw(); dirty(); };
       const dd = el('button', { class: 'dd', 'aria-label': 'Track dropdown', html: '<svg viewBox="0 0 12 12"><path d="M2 4l4 4 4-4"/></svg>' });
-      dd.onclick = () => openTrackPop(t, row);
+      dd.onclick = () => t.kind === 'G' ? openGroupPop(t, row) : openTrackPop(t, row);
       row.append(num, ms, dd); box.append(row);
     });
     const eh = el('div', { class: 'head empty' + (selTrack === 'empty' ? ' sel' : ''), style: `height:${V.trackH}px` });
@@ -505,6 +539,20 @@ const App = (() => {
     pop.append(head,
       fader('Volume', t.vol, v => { t.vol = v; applyTrack(t); dirty(); }, remember),
       slider('Pan', -1, 1, 0.05, t.pan, panFmt, v => { t.pan = v; applyTrack(t); dirty(); }, 0, remember));
+    // loop track: which take, or lay all takes out
+    if (t.loop) {
+      const v = el('b', { style: 'flex:1;text-align:center', text: `take ${t.loop.take + 1} of ${t.loop.n}` });
+      const step = d => { const k = Math.max(0, Math.min(t.loop.n - 1, t.loop.take + d)); if (k === t.loop.take) return; remember(); const sh = (k - t.loop.take) * t.loop.len * spb(); t.clips.forEach(c => { c.offset += sh; }); t.loop.take = k; v.textContent = `take ${k + 1} of ${t.loop.n}`; afterEdit(); };
+      const mk = (tx, d) => { const b = el('button', { class: 'c', style: 'width:48px', text: tx }); b.onclick = () => step(d); return b; };
+      pop.append(el('div', { class: 'row' }, el('span', { class: 'lbl', text: 'Take' }), mk('−', -1), v, mk('+', 1)));
+    }
+    const tb = (txt, ok, fn) => { const e = el('button', { text: txt }); if (!ok) e.disabled = true; e.onclick = () => { if (ok) { closePop(); fn(); } }; return e; };
+    const below = (() => { const L = lanes().filter(x => x.kind !== 'G'), i = L.indexOf(t); return i >= 0 ? L[i + 1] : null; })();
+    pop.append(el('div', { class: 'grid2' },
+      t.loop ? tb('Expand takes', true, () => expandTakes(t)) : null,
+      tb('Duplicate track', true, () => duplicateTrack(t)),
+      tb('Fuse down' + (below ? ' (+' + label(below) + ')' : ''), !!below && (below.group || null) === (t.group || null), () => fuseDown(t, below)),
+      tb('Recall originals', !!t.fused, () => recallOriginals(t))));
     let armed = false;
     const del = el('button', { text: 'Delete track' });
     del.onclick = () => {
@@ -638,10 +686,11 @@ const App = (() => {
         if (!gest || gest.kind !== 'tpending') return;
         gest.kind = 'done';
         const h = hitClip(x, y), r = cv.getBoundingClientRect();
-        if (y < lanesTop()) { if (navigator.vibrate) navigator.vibrate(15); recMenu(r.left + x, r.top + y); return; }
+        if (y < lanesTop()) { if (navigator.vibrate) navigator.vibrate(15); recMenu(r.left + x, r.top + y, true); return; }
         if (navigator.vibrate) navigator.vibrate(15);
         if (h && h.clip) { selClip = h; selTrack = null; } else { selClip = null; selTrack = h ? h.track : 'empty'; }
         renderHeads(); draw();
+        if (h && h.group) { openGroupPop(h.track, null, r.left + x, r.top + y); return; }
         clipMenu(h && h.clip ? h : { track: h ? h.track : null, clip: null }, r.left + x, r.top + y);
       }, LONG_MS);
     }
@@ -659,7 +708,7 @@ const App = (() => {
       else P.sel.b = Math.max(b, P.sel.a + u);
       gest.moved = true; draw(); return;
     }
-    if (gest.kind === 'loopdrag') {
+    if (gest.kind === 'loopdrag' && (gest.moved || far)) {
       const b = snap(xToBeat(x));
       if (gest.handle === 'start') P.loop.start = Math.min(b, P.loop.end - gridUnit()); else P.loop.end = Math.max(b, P.loop.start + gridUnit());
       gest.moved = true; draw();
@@ -681,7 +730,10 @@ const App = (() => {
     clearTimeout(gest.long);
     const x = gest.x0, y = gest.y0;
     if (gest.kind === 'seldrag') { if (!gest.moved) rulerTap(x); else dirty(); }
-    else if (gest.kind === 'loopdrag') { if (gest.moved) { restartIfPlaying(); dirty(); } }
+    else if (gest.kind === 'loopdrag') {
+      if (gest.moved) { restartIfPlaying(); dirty(); }
+      else { P.marker = gest.handle === 'start' ? P.loop.start : P.loop.end; P.sel = null; if (T.playing && !Rec.live() && P.marker < P.loop.end) { halt(); play(P.marker); } draw(); dirty(); } // tap on a loop flag = marker there
+    }
     else if (gest.kind === 'rpending') rulerTap(x);
     else if (gest.kind === 'tpending') trackTap(x, y);
     else if (gest.kind === 'select' || gest.kind === 'scroll') dirty();
@@ -720,13 +772,17 @@ const App = (() => {
   }
   function hitClip(x, y) {
     const top = lanesTop(); if (y < top) return null;
-    const t = P.tracks[Math.floor((y - top + V.sy) / V.trackH)]; if (!t) return null;
+    const t = lanes()[Math.floor((y - top + V.sy) / V.trackH)]; if (!t) return null;
+    if (t.kind === 'G') return { track: t, clip: null, group: true };
     const b = xToBeat(x), c = t.clips.find(c => b >= c.start && b < c.start + c.len);
     return c ? { track: t, clip: c } : { track: t, clip: null };
   }
   function trackTap(x, y) {
     const h = hitClip(x, y);
     clearTimeout(tapTimer);
+    // R lane: double tap the recording = Select recording
+    if (y >= RULER_H && y < lanesTop()) { const r = shownRec(); if (r && isDouble('rlane', x, y)) { const c = recClip(r), b = xToBeat(x); if (b >= c.start && b < c.start + c.len) Recs.open(); } return; }
+    if (h && h.group) { if (isDouble('grp' + h.track.id, x, y)) { h.track.open = !h.track.open; afterEdit(); } return; }
     if (h && h.clip && isDouble('clip' + h.clip.id, x, y)) { selClip = h; selTrack = null; toggleMute(h); return; }
     tapTimer = setTimeout(() => { selClip = h && h.clip ? (selClip && selClip.clip === h.clip ? null : h) : null; if (selClip) selTrack = null; renderHeads(); draw(); }, DOUBLE_MS);
   }
@@ -851,7 +907,7 @@ const App = (() => {
 
   // ---------- undo / redo (within this session) ----------
   const undoS = [], redoS = [];
-  const snapshot = () => JSON.stringify({ tracks: P.tracks, tags: P.tags, nextTrack: P.nextTrack, loop: P.loop, songStart: P.songStart });
+  const snapshot = () => JSON.stringify({ tracks: P.tracks, tags: P.tags, nums: P.nums, loop: P.loop, songStart: P.songStart });
   function remember() { if (!P) return; undoS.push(snapshot()); if (undoS.length > 80) undoS.shift(); redoS.length = 0; updateUndo(); }
   function updateUndo() { $('bUndo').classList.toggle('soon', !undoS.length); $('bRedo').classList.toggle('soon', !redoS.length); }
   async function restore(str) {
@@ -974,7 +1030,7 @@ const App = (() => {
   // ---------- things drawn over the field: scroll indicator, Place arrow ----------
   function overlays() {
     const si = $('scrollInd'), th = $('scrollThumb'), cvr = cv.getBoundingClientRect(), mr = $('main').getBoundingClientRect();
-    const total = (P.tracks.length + 1) * V.trackH, vis = lanesH();
+    const total = (lanes().length + 1) * V.trackH, vis = lanesH();
     if (total > vis + 4) {
       si.classList.remove('hidden');
       si.style.top = (cvr.top - mr.top + lanesTop()) + 'px'; si.style.height = vis + 'px';
@@ -1003,10 +1059,109 @@ const App = (() => {
     if (!document.fullscreenElement && de.requestFullscreen && window.innerHeight < screen.height - 8 && window.innerWidth >= window.innerHeight) de.requestFullscreen({ navigationUI: 'hide' }).then(() => setTimeout(refresh, 300)).catch(() => {});
   }, true);
 
+  // ---------- tracks: duplicate, fuse, loop takes, groups ----------
+  const copyTrack = t => ({ ...JSON.parse(JSON.stringify(t)), id: Media.uid('t'), clips: t.clips.map(c => ({ ...c, id: P.nextClip++, env: c.env ? c.env.map(p => [...p]) : null })) });
+  function duplicateTrack(t) {
+    remember();
+    const d = copyTrack(t); d.num = nextNum(t.kind); delete d.fused;
+    P.tracks.splice(P.tracks.indexOf(t) + 1, 0, d);
+    afterEdit(); toast(`${label(t)} duplicated as ${label(d)}`);
+  }
+  // all takes of a loop track one after another, the chosen take stays where it is; it becomes a normal track
+  function expandTakes(t) {
+    const L = t.loop; if (!L) return;
+    remember();
+    const s = spb(), out = [];
+    for (let k = 0; k < L.n; k++) { const start = L.start + (k - L.take) * L.len; if (start < -1e-6) continue; out.push({ id: P.nextClip++, file: t.clips[0] ? t.clips[0].file : null, start, len: L.len, offset: L.offset0 + k * L.len * s, gain: 1, env: null, mute: false }); }
+    const file = (P.recordings.find(r => r.id === L.rec) || {}).file || (t.clips[0] && t.clips[0].file);
+    out.forEach(c => { c.file = file; });
+    const skipped = L.n - out.length;
+    t.clips = out; delete t.loop; t.kind = 'T'; t.num = nextNum('T');
+    afterEdit(); toast(`${out.length} takes laid out on ${label(t)}` + (skipped ? ` (${skipped} would start before bar 1)` : ''));
+  }
+  // bounce a track with the one below it into one new track; the two originals are kept inside it
+  async function fuseDown(a, b) {
+    const all = [...a.clips, ...b.clips]; if (!all.length) { toast('Both tracks are empty'); return; }
+    const A = Math.min(...all.map(c => c.start)), B = Math.max(...all.map(c => c.start + c.len));
+    busy(true, 'Fusing tracks…');
+    try {
+      const rate = Engine.rate(), frames = Math.max(1, Math.round((B - A) * spb() * rate)), out = Engine.createBuffer(2, frames);
+      for (const t of [a, b]) {
+        if (t.ms === 'm') continue;
+        const buf = await renderRange(t.clips, A, B), p = (t.pan + 1) * Math.PI / 4, gl = Math.cos(p) * Math.SQRT2 * t.vol, gr = Math.sin(p) * Math.SQRT2 * t.vol;
+        const L0 = buf.getChannelData(0), R0 = buf.numberOfChannels > 1 ? buf.getChannelData(1) : L0, oL = out.getChannelData(0), oR = out.getChannelData(1);
+        for (let i = 0; i < frames; i++) { oL[i] += L0[i] * Math.min(gl, t.vol * 1.414); oR[i] += R0[i] * Math.min(gr, t.vol * 1.414); }
+      }
+      const f = await Media.fromAudioBuffer(out, `${label(a)}+${label(b)} fused`, 'bounce');
+      files.set(f.id, f);
+      remember();
+      const n = { id: Media.uid('t'), kind: 'T', num: nextNum('T'), name: `${a.name} + ${b.name}`, tag: a.tag, vol: 1, pan: 0, ms: '', clips: [], fused: [JSON.parse(JSON.stringify(a)), JSON.parse(JSON.stringify(b))] };
+      if (a.group) n.group = a.group;
+      n.clips.push({ id: P.nextClip++, file: f.id, start: A, len: B - A, offset: 0, gain: 1, env: null, mute: false });
+      P.tracks.splice(P.tracks.indexOf(a), 0, n);
+      P.tracks = P.tracks.filter(x => x !== a && x !== b);
+      busy(false); afterEdit(); toast(`${label(a)} and ${label(b)} fused into ${label(n)}. Recall originals brings them back.`);
+    } catch (e) { busy(false); toast('Fuse failed: ' + e.message); }
+  }
+  function recallOriginals(t) {
+    if (!t.fused) return;
+    remember();
+    const i = P.tracks.indexOf(t);
+    P.tracks.splice(i, 1, ...t.fused);
+    afterEdit(); toast(`${t.fused.map(label).join(' and ')} are back`);
+  }
+  function groupSoloed() {
+    const sol = P.tracks.filter(t => !t.group && t.kind !== 'G' && t.ms === 's');
+    if (sol.length < 2) { toast('Solo two or more tracks first, then group them'); return; }
+    remember();
+    const g = { id: Media.uid('g'), kind: 'G', num: nextNum('G'), name: 'group', tag: null, vol: 1, pan: 0, ms: 's', clips: [], open: false };
+    const at = P.tracks.indexOf(sol[0]);
+    P.tracks = P.tracks.filter(t => !sol.includes(t));
+    sol.forEach(t => { t.group = g.id; t.ms = ''; });
+    P.tracks.splice(at, 0, g, ...sol);
+    afterEdit(); toast(`${sol.length} tracks grouped as ${label(g)}. The solo moved to the group.`);
+  }
+  function ungroup(g) {
+    remember();
+    const ms = membersOf(g);
+    ms.forEach(t => { delete t.group; if (g.ms) t.ms = g.ms; t.vol *= g.vol; });
+    P.tracks = P.tracks.filter(t => t !== g);
+    afterEdit(); toast(`${label(g)} ungrouped`);
+  }
+  function addToGroup(g) {
+    const free = P.tracks.filter(t => !t.group && t.kind !== 'G');
+    if (!free.length) { toast('No tracks outside groups'); return; }
+    dialog((d, close) => {
+      d.append(el('h3', { text: 'Add a track to ' + label(g) }));
+      free.forEach(t => { const b = el('button', { style: 'color:' + colorOf(t), text: `${label(t)} · ${t.name}` }); b.onclick = () => {
+        close(); remember();
+        P.tracks = P.tracks.filter(x => x !== t); t.group = g.id;
+        const ms = membersOf(g), last = ms.length ? P.tracks.indexOf(ms[ms.length - 1]) : P.tracks.indexOf(g);
+        P.tracks.splice(last + 1, 0, t); afterEdit();
+      }; d.append(b); });
+      const c = el('button', { text: 'Cancel' }); c.onclick = close; d.append(c);
+    });
+  }
+  function openGroupPop(g, row, px, py) {
+    if (popOpenFor('group:' + g.id)) { closePop(); return; }
+    closePop(); popOwner = 'group:' + g.id; popAt = row ? 0 : performance.now(); // the guard is only for a long press
+    const pen = el('button', { class: 'pen', 'aria-label': 'Rename and tag', html: PEN });
+    pen.onclick = () => { closePop(); renameTagDialog(g); };
+    pop.append(el('div', { class: 'thead' }, el('span', { class: 'tn', style: `color:${colorOf(g)}`, text: `${label(g)} · ${g.name} · ${membersOf(g).length} tracks` }), pen),
+      fader('Volume', g.vol, v => { g.vol = v; applyTrack(g); dirty(); }, remember));
+    const b = (txt, fn) => { const e = el('button', { text: txt }); e.onclick = () => { if (performance.now() - popAt > 350) { closePop(); fn(); } }; return e; };
+    pop.append(el('div', { class: 'grid2' },
+      b(g.open ? 'Hide tracks' : 'Show tracks', () => { g.open = !g.open; afterEdit(); }),
+      b('Add track…', () => addToGroup(g)),
+      b('Ungroup', () => ungroup(g))));
+    if (row) { const rr = row.getBoundingClientRect(); showPop(rr.right + 4, rr.top, 320); }
+    else showPop(px + 16 + 320 > window.innerWidth - 8 ? px - 336 : px + 16, py - 30, 320);
+  }
+
   // ---------- recording track menu ----------
-  function recMenu(x, y) {
+  function recMenu(x, y, fromLong) {
     if (popOpenFor('rec')) { closePop(); return; }
-    closePop(); popOwner = 'rec'; popAt = performance.now();
+    closePop(); popOwner = 'rec'; popAt = fromLong ? performance.now() : 0;
     const r = shownRec();
     const b = (txt, ok, fn) => { const e = el('button', { text: txt }); if (!ok) e.disabled = true; e.onclick = () => { if (ok && performance.now() - popAt > 350) { closePop(); fn(); } }; return e; };
     const gear = el('button', { class: 'pen', 'aria-label': 'Audio settings', html: '<svg viewBox="0 0 18 18" style="width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.5"><path d="M7.7 1.8h2.6l.4 2.1 1.3.7 2-.8 1.3 2.2-1.6 1.4v1.5l1.6 1.4-1.3 2.2-2-.8-1.3.7-.4 2.1H7.7l-.4-2.1-1.3-.7-2 .8-1.3-2.2 1.6-1.4V7.4L2.7 6l1.3-2.2 2 .8 1.3-.7z"/><circle cx="9" cy="9" r="2.3"/></svg>' });
@@ -1015,7 +1170,19 @@ const App = (() => {
     bin.onclick = () => { if (!r) return; closePop(); trashRec(r); };
     if (!r) bin.disabled = true;
     pop.append(el('div', { class: 'thead' }, el('span', { class: 'tn', style: 'color:' + REC_COLOR, text: r ? recName(r) + (r.loop ? ` · take ${r.loop.take + 1}/${r.loop.n}` : '') : 'R · Recording track' }), bin, gear));
-    if (r) pop.append(fader('Volume', r.vol ?? 1, v => { r.vol = v; applyRec(); dirty(); }));
+    if (r) {
+      // name and tag right here; empty name = the default name
+      const nm = el('input', { type: 'text', value: r.name || '', maxlength: 40, placeholder: label(r) + ' · name this take', style: 'flex:1;min-width:0' });
+      nm.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); nm.blur(); } });
+      nm.oninput = () => { r.name = nm.value.trim(); renderHeads(); draw(); dirty(); };
+      const tg = el('select', { style: 'width:120px;flex:none;height:40px;border-radius:9px;border:1px solid var(--line);background:var(--btn);color:var(--ink);padding:0 6px' });
+      tg.append(el('option', { value: '', text: 'no tag' }));
+      P.tags.forEach(t => tg.append(el('option', { value: t.id, text: t.name })));
+      tg.append(el('option', { value: '+', text: '+ New tag…' }));
+      tg.value = r.tag || '';
+      tg.onchange = () => { if (tg.value === '+') { closePop(); newTagDialog(tag => { if (tag) r.tag = tag.id; renderHeads(); draw(); dirty(); }); return; } r.tag = tg.value || null; renderHeads(); draw(); dirty(); };
+      pop.append(el('div', { class: 'row', style: 'gap:6px' }, nm, tg), fader('Volume', r.vol ?? 1, v => { r.vol = v; applyRec(); dirty(); }));
+    }
     pop.append(b('Select recording…', P.recordings.length > 0, () => Recs.open()));
     showPop(x, y, 330);
   }
@@ -1036,6 +1203,7 @@ const App = (() => {
     const t = newTrack(r.name || label(r), r.tag);
     P.tracks.splice(P.tracks.indexOf(t), 1); P.tracks.unshift(t); // recordings land on top, right under R
     t.ms = P.rec.ms;
+    if (r.loop && !sel) { P.nums.T--; t.kind = 'L'; t.num = nextNum('L'); t.loop = { rec: r.id, n: r.loop.n, take: r.loop.take, len: r.loop.len, start: r.start, offset0: r.offset }; }
     t.clips.push({ ...c, id: P.nextClip++, start: a, len: b - a, offset: c.offset + (a - c.start) * spb() });
     afterEdit(); toast(`${label(r)} placed on ${label(t)}`);
     return t;
@@ -1234,8 +1402,10 @@ const App = (() => {
   $('bRedo').onclick = redo;
   $('mBars').onclick = () => { $('menu').classList.add('hidden'); barsDialog(); };
   $('rDrop').onclick = () => { const r = $('rDrop').getBoundingClientRect(); recMenu(r.right + 4, r.top); };
-  $('rNum').onclick = () => Recs.open();
+  $('rNum').onclick = () => {};
   $('rPlace').onclick = () => { const r = shownRec(); if (r && !Rec.live()) placeRec(r); };
+  $('mGroup').onclick = () => { $('menu').classList.add('hidden'); groupSoloed(); };
+  $('mArrange').onclick = () => { $('menu').classList.add('hidden'); Arrange.open(); };
   $('mAudio').onclick = () => { $('menu').classList.add('hidden'); Rec.settings(); };
   $('rMs').onclick = () => { remember(); P.rec.ms = P.rec.ms === '' ? 'm' : P.rec.ms === 'm' ? 's' : ''; recT = null; applyAll(); renderHeads(); draw(); dirty(); };
   $('bMenu').onclick = async () => {
@@ -1289,7 +1459,7 @@ const App = (() => {
   function closeTop() {
     if (!$('dlg').classList.contains('hidden')) { $('dlg').classList.add('hidden'); $('dim').classList.add('hidden'); $('dlg').innerHTML = ''; return true; }
     if (!pop.classList.contains('hidden')) { closePop(); return true; }
-    for (const id of ['imp', 'warp', 'edit', 'recs', 'projects', 'menu']) if (!$(id).classList.contains('hidden')) { const b = $(id).querySelector('.back'); if (b) b.click(); else $(id).classList.add('hidden'); return true; }
+    for (const id of ['imp', 'warp', 'edit', 'recs', 'arrange', 'projects', 'menu']) if (!$(id).classList.contains('hidden')) { const b = $(id).querySelector('.back'); if (b) b.click(); else $(id).classList.add('hidden'); return true; }
     return false;
   }
   history.pushState({ greddle: 1 }, '');
@@ -1314,7 +1484,7 @@ const App = (() => {
   }
   start().catch(e => { busy(false); toast('Start failed: ' + e.message); console.error(e); });
 
-  return { audioRestart, trashRec, toggleClick: () => $('bClick').onclick(), clickOn: () => clickOn, pause: () => pause(), tagOf, recClip, shownRec, recName, recLoopLen, placeRec, applyAll, play, stop, halt, currentBeat, snap, startPoint, setRecording: on => { recording = on; recT = null; applyAll(); }, setSongGain: v => { songGain = v; applyAll(); }, draw: () => draw(), renderHeads: () => renderHeads(), updateBar: () => updateBar(), loop: () => loop(), renameTagDialog, REC_COLOR, newTrack,
+  return { lanes, membersOf, groupOf, numStr, setRecsMode: on => { recsMode = on; applyAll(); }, audioRestart, trashRec, toggleClick: () => $('bClick').onclick(), clickOn: () => clickOn, pause: () => pause(), tagOf, recClip, shownRec, recName, recLoopLen, placeRec, applyAll, play, stop, halt, currentBeat, snap, startPoint, setRecording: on => { recording = on; recT = null; applyAll(); }, setSongGain: v => { songGain = v; applyAll(); }, draw: () => draw(), renderHeads: () => renderHeads(), updateBar: () => updateBar(), loop: () => loop(), renameTagDialog, REC_COLOR, newTrack,
     remember, afterEdit, renderClip, clearRegion, envSlice, envAt, fader, volPos, fromPos, dbFmt, label, colorOf, repeatBtn, segBtns, gridMenu, gridName, barsTxt, _pieces: (a, b) => pieces(a, b).map(q => ({ t: q.t.name, i: q.i, within: q.within, n: q.n, beat: q.beat })), get P() { return P; }, V, T, files, toast, busy, placeImported, el, dialog, confirmDialog, textInput, spb: () => spb(), save, dirty };
 })();
 window.Greddle = App;
