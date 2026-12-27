@@ -134,7 +134,7 @@ const Rec = (() => {
     for (const r of old) {
       if (used.has(r.file)) continue;
       p.recordings = p.recordings.filter(x => x !== r);
-      if (!all.some(q => q.id !== p.id && (q.recordings || []).some(x => x.file === r.file))) await DB.deleteFile(r.file);
+      if (!all.some(q => q.id !== p.id && (q.recordings || []).some(x => x.file === r.file))) { const f = await DB.getFile(r.file); if (f) await DB.deleteFile(f); }
       App.files.delete(r.file);
     }
   }

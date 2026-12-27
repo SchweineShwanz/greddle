@@ -1,6 +1,6 @@
 // Greddle - arrangement screen, transport, projects, tags, quick import.
 'use strict';
-const VERSION = 'v0.5.2';
+const VERSION = 'v0.6';
 const $ = id => document.getElementById(id);
 const COLORS = ['#7fd4e0', '#c3adff', '#ffad73', '#9be39b', '#ff8a80', '#f2c94c', '#f28ad0', '#a0b4ff'];
 const DEFAULT_COLOR = '#b8aec0';
@@ -415,14 +415,15 @@ const App = (() => {
   const recName = r => label(r) + (r.name ? ' · ' + r.name : '');
   // a closed group shows its tracks' clips as thin strips
   function drawGroupLane(gt, y) {
-    const ms = membersOf(gt), n = Math.max(1, ms.length), py = y + 5, ph = V.trackH - 10, rh = Math.max(3, Math.min(10, (ph - 14) / n));
+    const ms = membersOf(gt), py = y + 5, ph = V.trackH - 10, rh = 4; // strips stay this thin; the ones that don't fit aren't drawn
     g.fillStyle = colorOf(gt) + '22'; roundRect(2, py, V.w - 4, ph, 6); g.fill();
     ms.forEach((m, k) => {
+      if (py + 14 + (k + 1) * rh > py + ph - 1) return;
       g.fillStyle = colorOf(m) + (m.ms === 'm' ? '44' : 'aa');
       for (const c of m.clips) { const x1 = beatToX(c.start), x2 = beatToX(c.start + c.len); if (x2 < 0 || x1 > V.w) continue; g.fillRect(x1 + 1, py + 14 + k * rh, Math.max(1, x2 - x1 - 2), rh - 1); }
     });
     g.fillStyle = '#f2edf4'; g.font = '600 11px system-ui, sans-serif'; g.textBaseline = 'top';
-    g.fillText(`${label(gt)} · ${gt.name} · ${ms.length} tracks${gt.open ? '' : ' (closed)'}`, 8, py + 2);
+    g.fillText(`${label(gt)} · ${gt.name} · ${ms.length} tracks · double tap to ${gt.open ? 'close' : 'open'}`, 8, py + 2);
   }
   function drawClip(t, c, y, hh, title) {
     const x1 = beatToX(c.start), x2 = beatToX(c.start + c.len);
@@ -517,7 +518,6 @@ const App = (() => {
         row.className += AM.sel === t.id ? ' asel' : '';
         if (AM.full && !heardInMix(t)) row.style.opacity = '.45';
         num.onclick = () => { AM.sel = t.id; applyAll(); renderHeads(); draw(); };
-        if (t.kind === 'G') { const ch = el('button', { class: 'chev', 'aria-label': t.open ? 'Close the group' : 'Open the group', text: t.open ? '▾' : '▸' }); ch.onclick = () => { t.open = !t.open; afterEdit(); }; row.append(ch); }
         const grip = el('div', { class: 'grip', 'aria-label': 'Drag to move', html: '<svg viewBox="0 0 16 16"><path d="M3 5h10M3 8h10M3 11h10"/></svg>' });
         dragGrip(grip, t);
         row.append(num, ms, grip); box.append(row); return;
@@ -710,7 +710,7 @@ const App = (() => {
       if (edge) { gest = { kind: 'seldrag', edge, x0: x, y0: y, moved: false }; return; }
       const h = loopHandleAt(x);
       gest = { kind: h ? 'loopdrag' : 'rpending', handle: h, x0: x, y0: y };
-      if (!h) gest.long = setTimeout(() => { if (gest && gest.kind === 'rpending') { gest.kind = 'done'; rulerMenu(x); } }, LONG_MS);
+      if (!h && !AM.on) gest.long = setTimeout(() => { if (gest && gest.kind === 'rpending') { gest.kind = 'done'; rulerMenu(x); } }, LONG_MS);
     } else {
       gest = { kind: 'tpending', x0: x, y0: y, sx0: V.sx, sy0: V.sy };
       gest.long = setTimeout(() => {
@@ -812,7 +812,10 @@ const App = (() => {
   function trackTap(x, y) {
     const h = hitClip(x, y);
     clearTimeout(tapTimer);
-    if (AM.on) { if (h) { AM.sel = h.track.id; applyAll(); renderHeads(); draw(); } return; } // a tap selects the track (and stays selected)
+    if (AM.on) {
+      if (h && h.group && isDouble('grp' + h.track.id, x, y)) { h.track.open = !h.track.open; afterEdit(); return; } // double tap opens/closes a group
+      if (h) { AM.sel = h.track.id; applyAll(); renderHeads(); draw(); } return; // a tap selects the track (and stays selected)
+    }
     // R lane: double tap the recording = Select recording
     if (y >= RULER_H && y < lanesTop()) { const r = shownRec(); if (r && isDouble('rlane', x, y)) { const c = recClip(r), b = xToBeat(x); if (b >= c.start && b < c.start + c.len) Recs.open(); } return; }
     if (h && h.group) { if (isDouble('grp' + h.track.id, x, y)) { h.track.open = !h.track.open; afterEdit(); } return; }
@@ -1088,6 +1091,9 @@ const App = (() => {
     if (on) toast('Arrange: drag the grip to move a track. Tap a number or clip to hear that track.');
   }
   $('bArr').onclick = () => arrangeMode(!AM.on);
+  $('bGroup').onclick = () => groupSoloed();
+  $('mExport').onclick = () => { $('menu').classList.add('hidden'); Export.open(); };
+  $('mClean').onclick = () => { $('menu').classList.add('hidden'); Export.cleanup(); };
   $('bFull').onclick = () => { AM.full = !AM.full; $('bFull').classList.toggle('on', AM.full); applyAll(); renderHeads(); draw(); };
   // drag a track (or a group with its tracks) by its grip; it can go into, inside and out of an open group
   function dragGrip(grip, t) {
@@ -1580,7 +1586,7 @@ const App = (() => {
   }
   start().catch(e => { busy(false); toast('Start failed: ' + e.message); console.error(e); });
 
-  return { arrangeMode, AM, lanes, membersOf, groupOf, numStr, setRecsMode: on => { recsMode = on; applyAll(); }, audioRestart, trashRec, toggleClick: () => $('bClick').onclick(), clickOn: () => clickOn, pause: () => pause(), tagOf, recClip, shownRec, recName, recLoopLen, placeRec, applyAll, play, stop, halt, currentBeat, snap, startPoint, setRecording: on => { recording = on; recT = null; applyAll(); }, setSongGain: v => { songGain = v; applyAll(); }, draw: () => draw(), renderHeads: () => renderHeads(), updateBar: () => updateBar(), loop: () => loop(), renameTagDialog, REC_COLOR, newTrack,
+  return { renderRange, heardInMix, songEnd, selected: () => ({ clip: selClip, track: selTrack }), arrangeMode, AM, lanes, membersOf, groupOf, numStr, setRecsMode: on => { recsMode = on; applyAll(); }, audioRestart, trashRec, toggleClick: () => $('bClick').onclick(), clickOn: () => clickOn, pause: () => pause(), tagOf, recClip, shownRec, recName, recLoopLen, placeRec, applyAll, play, stop, halt, currentBeat, snap, startPoint, setRecording: on => { recording = on; recT = null; applyAll(); }, setSongGain: v => { songGain = v; applyAll(); }, draw: () => draw(), renderHeads: () => renderHeads(), updateBar: () => updateBar(), loop: () => loop(), renameTagDialog, REC_COLOR, newTrack,
     remember, afterEdit, renderClip, clearRegion, envSlice, envAt, fader, volPos, fromPos, dbFmt, label, colorOf, repeatBtn, segBtns, gridMenu, gridName, barsTxt, _pieces: (a, b) => pieces(a, b).map(q => ({ t: q.t.name, i: q.i, within: q.within, n: q.n, beat: q.beat })), get P() { return P; }, V, T, files, toast, busy, placeImported, el, dialog, confirmDialog, textInput, spb: () => spb(), save, dirty };
 })();
 window.Greddle = App;

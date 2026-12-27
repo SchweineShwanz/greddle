@@ -138,12 +138,37 @@ const Recs = (() => {
       b('Place on track', () => { closeMenu(); const t = App.placeRec(r, S.sel); if (t) App.toast(`${App.label(r)} placed on ${App.label(t)}`); }),
       r.trashed ? b('Restore from trash', () => { closeMenu(); delete r.trashed; App.applyAll(); App.dirty(); paint(); App.toast(`${App.label(r)} is back`); }) :
         b('Move to trash', () => { closeMenu(); App.trashRec(r); paint(); }, 'danger'),
+      (r.archived || r.trashed) ? b('Delete for good…', () => { closeMenu(); deleteForGood(r); }, 'danger') : null,
       b(r.archived ? 'Unarchive' : 'Archive', () => { closeMenu(); r.archived = !r.archived; if (r.archived && P().rec.shown === r.id) { const n = list()[0]; P().rec.shown = n ? n.id : null; } App.applyAll(); App.dirty(); paint(); App.toast(r.archived ? `${App.label(r)} archived. It is never deleted; “Also show archived” brings it back.` : `${App.label(r)} is back`); })));
     const ar = anchor ? anchor.getBoundingClientRect() : { right: fx + 10, top: fy - 30 };
     let left = ar.right + 6; if (!anchor && left + 330 > window.innerWidth) left = fx - 340;
     menu.style.left = Math.max(4, Math.min(window.innerWidth - 330, left)) + 'px';
     menu.style.top = Math.max(4, Math.min(window.innerHeight - 260, ar.top)) + 'px';
     $('recs').append(menu);
+  }
+
+  // archived or trashed recording, deleted now: if clips still use it, they are listed and it asks twice
+  async function deleteForGood(r) {
+    const p = P(), all = await DB.allProjects(), users = [];
+    for (const q of [...all.filter(q => q.id !== p.id), p]) {
+      const walk = (t, fused) => { if (t.clips.some(c => c.file === r.file)) users.push(`${q.id === p.id ? '' : q.name + ': '}${App.label(t)} ${t.name}${fused ? ' (fused original)' : ''}`); (t.fused || []).forEach(x => walk(x, true)); };
+      q.tracks.forEach(t => walk(t, false));
+    }
+    const doIt = async () => {
+      p.recordings = p.recordings.filter(x => x !== r);
+      if (p.rec.shown === r.id) p.rec.shown = null;
+      const f = await DB.getFile(r.file); if (f) await DB.deleteFile(f);
+      App.files.delete(r.file); App.applyAll(); App.dirty(); App.draw(); paint();
+      App.toast(`${App.label(r)} deleted for good`);
+    };
+    const ask = (title, text, btn, then) => App.dialog((d, close) => {
+      const y = el('button', { class: 'danger', text: btn }); y.onclick = () => { close(); then(); };
+      const c = el('button', { text: 'Cancel' }); c.onclick = close;
+      d.append(el('h3', { text: title }), el('p', { class: 'note', style: 'font-size:14px', text }), el('div', { class: 'btnrow' }, c, y));
+    });
+    if (!users.length) { ask(`Delete ${App.label(r)} for good?`, 'No clip uses this recording. It is gone for good after this.', 'Delete', doIt); return; }
+    ask(`${App.label(r)} is still used`, `These clips play it and will go silent: ${users.join(', ')}.`, 'Delete anyway…',
+      () => ask('Are you sure?', `${users.length} clip${users.length > 1 ? 's' : ''} will be silent from now on. This can't be undone.`, 'Yes, delete it', doIt));
   }
 
   // ---------- drawing ----------

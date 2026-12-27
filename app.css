@@ -6,7 +6,7 @@ button{cursor:pointer}
 #app{position:fixed;inset:0;display:flex;flex-direction:column;padding:0 0 env(safe-area-inset-bottom) 0} /* no side/top insets: Android reports them wrongly after returning, leaving a black band */
 #main{flex:1;display:flex;min-height:0;position:relative}
 #left{width:var(--headW);flex:none;display:flex;flex-direction:column;background:var(--side);border-right:1px solid var(--line)}
-#corner{height:46px;flex:none;display:flex;align-items:center;gap:5px;padding:0 4px 0 7px;border-bottom:1px solid var(--line);font-size:11px;color:var(--dim);white-space:nowrap}
+#corner{height:46px;flex:none;display:flex;align-items:center;gap:5px;padding:0 8px 0 4px;border-bottom:1px solid var(--line);font-size:11px;color:var(--dim);white-space:nowrap}
 #corner b{color:var(--ink)}
 .grow{flex:1}
 #zoomBtn{width:34px;height:32px;border-radius:7px;border:1px solid var(--line);background:var(--btn);padding:0;display:grid;place-items:center}
@@ -173,9 +173,9 @@ button.val.tap{min-height:34px!important;width:auto!important;min-width:64px;pad
 #bar #bArr{flex:none;width:112px;display:flex;align-items:center;justify-content:center;gap:6px;font-size:13px;font-weight:700;border:1px solid #7fd4e0;background:#1f3236;color:#bfeef4}
 #bar #bArr svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round}
 #bar #bArr.on{background:#7fd4e0;color:#0b2226;border:0}
-#bar #bFull{display:none;flex:2.2;font-size:13px;font-weight:700}
+#bar #bFull,#bar #bGroup{display:none;flex:2;font-size:13px;font-weight:700}
 #bar #bFull.on{background:#ffcf5a;color:#241b05;border:0}
-body.arranging #bar #bFull{display:block}
+body.arranging #bar #bFull,body.arranging #bar #bGroup{display:block}
 body.arranging #bar #bRec,body.arranging #bar #bLoop,body.arranging #bar #bStart,body.arranging #bar #bMenu{display:none}
 body.arranging #rHead{display:none}
 body.arranging #bar #bArr span::after{content:''}
