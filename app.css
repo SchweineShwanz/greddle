@@ -170,3 +170,18 @@ button.val.tap{min-height:34px!important;width:auto!important;min-width:64px;pad
 .head.grp .num{font-style:normal}
 .head.member .num{padding-left:6px}
 #arrange .ahandle{border-radius:9px;border:1px solid #3b3042;background:#2e2433}
+#bar #bArr{flex:none;width:112px;display:flex;align-items:center;justify-content:center;gap:6px;font-size:13px;font-weight:700;border:1px solid #7fd4e0;background:#1f3236;color:#bfeef4}
+#bar #bArr svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round}
+#bar #bArr.on{background:#7fd4e0;color:#0b2226;border:0}
+#bar #bFull{display:none;flex:2.2;font-size:13px;font-weight:700}
+#bar #bFull.on{background:#ffcf5a;color:#241b05;border:0}
+body.arranging #bar #bFull{display:block}
+body.arranging #bar #bRec,body.arranging #bar #bLoop,body.arranging #bar #bStart,body.arranging #bar #bMenu{display:none}
+body.arranging #rHead{display:none}
+body.arranging #bar #bArr span::after{content:''}
+.head .grip{width:30px;height:34px;flex:none;border-radius:8px;border:1px dashed #4a3d52;color:#ab9fb2;display:grid;place-items:center;touch-action:none}
+.head .grip svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round}
+.head .chev{width:13px;flex:none;border:0;background:none;color:#ffcf5a;padding:0;font-size:12px;min-height:0}
+.head.asel{background:#2a3a3e}
+.head.dragging{opacity:.4}
+#dropLine{position:absolute;left:0;right:14px;height:3px;background:#7fd4e0;z-index:3;pointer-events:none}

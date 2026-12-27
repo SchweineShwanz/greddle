@@ -5,7 +5,7 @@ const Recs = (() => {
   const el = (...a) => App.el(...a);
   const P = () => App.P, spb = () => App.spb();
   const RH = 46, LANE = 52;
-  let S = null, cv = null, g = null, W = 0, H = 0, dpr = 1;
+  let S = null, cv = null, g = null, W = 0, H = 0, dpr = 1, numTap = {}; // numTap lives outside the list: a tap repaints the list
   const DD = '<svg viewBox="0 0 12 12"><path d="M2 4l4 4 4-4"/></svg>';
   const ICON = { play: '<svg viewBox="0 0 18 18"><path d="M5 3l10 6-10 6z"/></svg>', pause: '<svg viewBox="0 0 18 18"><rect x="4" y="3" width="3.5" height="12" rx="1"/><rect x="10.5" y="3" width="3.5" height="12" rx="1"/></svg>', stop: '<svg viewBox="0 0 18 18"><rect x="4" y="4" width="10" height="10" rx="1.5"/></svg>' };
 
@@ -82,8 +82,7 @@ const Recs = (() => {
       const row = el('div', { class: 'rhead' + (r.id === cur ? ' sel' : '') });
       const left = r.trashed ? Math.max(0, 7 - Math.floor((Date.now() - r.trashed) / 864e5)) : 0;
       const num = el('button', { class: 'num', style: `color:${r.id === cur ? App.REC_COLOR : '#f2edf4'}` }, App.label(r) + (r.trashed ? ` · trash, ${left} d` : r.archived ? ' · archived' : ''), el('small', { style: 'color:' + col, text: r.name || (tag ? tag.name : 'no tag') }));
-      let last = 0;
-      num.onclick = () => { const n = performance.now(); if (n - last < 300) { jumpTo(r); last = 0; return; } last = n; choose(r); };
+      num.onclick = () => { const n = performance.now(); if (numTap.id === r.id && n - numTap.t < 350) { numTap = {}; jumpTo(r); return; } numTap = { id: r.id, t: n }; choose(r); };
       const dd = el('button', { class: 'dd', html: DD, 'aria-label': 'Recording menu' }); dd.onclick = () => recMenu(r, dd);
       row.append(num, dd); S.heads.append(row);
     }
@@ -168,6 +167,7 @@ const Recs = (() => {
       if (r.id === cur) { g.fillStyle = 'rgba(255,138,128,.08)'; g.fillRect(0, y, W, LANE); }
       const c = App.recClip(r), f = App.files.get(r.file), tag = App.tagOf(r), col = r.id === cur ? App.REC_COLOR : tag ? tag.color : '#b8aec0';
       const x1 = bx(c.start), x2 = bx(c.start + c.len), py = y + 5, ph = LANE - 10;
+      if (x2 < 0 || x1 > W) { g.strokeStyle = '#3b3042'; g.beginPath(); g.moveTo(0, y + LANE - .5); g.lineTo(W, y + LANE - .5); g.stroke(); return; } // off screen: no name pinned to the edge
       g.globalAlpha = r.id === cur ? 1 : 0.6;
       g.fillStyle = col + '2e'; rr(x1 + 1, py, x2 - x1 - 2, ph, 6); g.fill();
       if (f && f.peaks) {
@@ -180,8 +180,10 @@ const Recs = (() => {
         }
       }
       g.strokeStyle = col; g.lineWidth = r.id === cur ? 2 : 1; rr(x1 + 1.5, py + .5, x2 - x1 - 3, ph - 1, 6); g.stroke(); g.lineWidth = 1;
+      g.save(); g.beginPath(); g.rect(x1, py, x2 - x1 - 4, ph); g.clip();
       g.fillStyle = '#f2edf4'; g.font = '600 11px system-ui, sans-serif'; g.textBaseline = 'top';
       g.fillText((r.loop ? `loop · take ${r.loop.take + 1} of ${r.loop.n}${r.loop.partial && r.loop.take === r.loop.n - 1 ? ' (unfinished)' : ''}` : f ? f.name : '') + (r.trashed ? ' · in trash' : r.archived ? ' · archived' : ''), Math.max(x1, 0) + 6, py + 3);
+      g.restore();
       g.globalAlpha = 1;
       g.strokeStyle = '#3b3042'; g.beginPath(); g.moveTo(0, y + LANE - .5); g.lineTo(W, y + LANE - .5); g.stroke();
     });

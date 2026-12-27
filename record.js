@@ -168,10 +168,24 @@ const Rec = (() => {
     });
   }
   // a level meter for dialogs: thin, like the output meter
+  // meter movement: up at once, down 20 dB per second. The input arrives in pieces of ~40 ms,
+  // so showing each screen frame's own value made the bar flicker.
+  function smoothMeter() {
+    let seq = 0, db = -60, t = performance.now(), hold = 0;
+    return () => {
+      const r = Engine.inputPeakSince(seq); seq = r.seq;
+      const n = performance.now(), dt = Math.min(0.1, (n - t) / 1000); t = n;
+      const vd = r.peak > 0 ? 20 * Math.log10(r.peak) : -60;
+      db = Math.max(vd, db - 20 * dt);
+      if (r.peak > 0.98) hold = n + 1500;
+      return { db, pct: Math.max(0, Math.min(100, (db + 48) / 48 * 100)), clip: r.peak > 0.98, col: n < hold ? '#ff5a4e' : db > -6 ? '#ffcf5a' : '#9be39b' };
+    };
+  }
   function levelBar() {
     const m = el('div', { style: 'height:10px;border-radius:5px;background:#1d1521;overflow:hidden' }, el('div', { style: 'height:100%;width:0;background:#9be39b' }));
     const fill = m.firstChild;
-    const anim = () => { if (!m.isConnected) return; const v = Engine.inputLevel(), db = v > 0 ? 20 * Math.log10(v) : -60; fill.style.width = Math.max(0, Math.min(100, (db + 48) / 48 * 100)) + '%'; fill.style.background = v > 0.98 ? '#ff5a4e' : db > -6 ? '#ffcf5a' : '#9be39b'; requestAnimationFrame(anim); };
+    const sm = smoothMeter();
+    const anim = () => { if (!m.isConnected) return; const k = sm(); fill.style.width = k.pct + '%'; fill.style.background = k.col; requestAnimationFrame(anim); };
     requestAnimationFrame(anim);
     return m;
   }
@@ -271,19 +285,18 @@ const Rec = (() => {
     return `Diagnostics · input gaps this session: ${g.gaps}${g.gaps ? ` (${Math.round(g.ms)} ms missing)` : ''} · last take: ${last ? `${last.gaps.n} gaps` : '–'} · ${ctx ? Math.round(ctx.sampleRate / 100) / 10 + ' kHz, output delay ' + Math.round(Engine.outLatency() * 1000) + ' ms' : ''}`;
   }
   // thin input meter along the left edge of the track field, with its own clip light
-  let inRun = false, inDisp = 0;
+  let inRun = false;
   function inMeter() {
     if (inRun) return; inRun = true;
-    const box = $('inMeter'), fill = $('inFill');
+    const box = $('inMeter'), fill = $('inFill'), sm = smoothMeter();
     const step = () => {
       const i = Engine.input();
       if (!i) { box.classList.add('hidden'); inRun = false; return; }
       box.classList.remove('hidden');
-      const v = Engine.inputPeakHold(); inDisp = Math.max(v, inDisp * 0.88);
-      const db = inDisp > 0 ? 20 * Math.log10(inDisp) : -60;
-      fill.style.height = Math.max(0, Math.min(100, (db + 48) / 48 * 100)) + '%';
-      fill.style.background = inDisp > 0.98 ? '#ff5a4e' : db > -6 ? '#ffcf5a' : '#9be39b';
-      if (v > 0.98) $('inClip').classList.remove('hidden');
+      const k = sm();
+      fill.style.height = k.pct + '%';
+      fill.style.background = k.col;
+      if (k.clip) $('inClip').classList.remove('hidden');
       requestAnimationFrame(step);
     };
     requestAnimationFrame(step);

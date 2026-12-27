@@ -188,7 +188,9 @@ const Engine = (() => {
   }
   registerProcessor('greddle-cap', Cap);`;
   let inp = null, workletCtx = null, onCap = null, inPeak = 0, ringEnd = 0, gaps = 0, gapFrames = 0, inPeakHold = 0;
-  const ring = [];
+  const ring = [], pkList = []; let pkSeq = 0;
+  // the loudest input since a meter last looked (each meter keeps its own place)
+  function inputPeakSince(seq) { let m = 0; for (const [q, v] of pkList) if (q > seq && v > m) m = v; return { peak: m, seq: pkSeq }; }
   async function openInput(deviceId) {
     init(); await resume();
     closeInput();
@@ -208,6 +210,7 @@ const Engine = (() => {
       ring.push({ f, a, b }); ringEnd = f + a.length;
       let pk = 0; for (let i = 0; i < a.length; i += 4) { const v = Math.max(Math.abs(a[i]), Math.abs(b[i])); if (v > pk) pk = v; }
       inPeak = Math.max(pk, inPeak * 0.8); if (pk > inPeakHold) inPeakHold = pk;
+      pkSeq++; pkList.push([pkSeq, pk]); if (pkList.length > 64) pkList.shift();
       const keep = ctx.sampleRate * 40;
       while (ring.length && ring[0].f + ring[0].a.length < ringEnd - keep) ring.shift();
       if (onCap) onCap(f, a, b);
@@ -241,6 +244,7 @@ const Engine = (() => {
   const countClick = (when, accent) => click(when, accent, countBus);
 
   return { buffers: () => Object.keys(BUFFERS), buffer: () => bufName, setBuffer(n) { bufName = n; try { localStorage.setItem('greddle_buffer', JSON.stringify(n)); } catch (e) {} },
+    inputPeakSince,
     inputGaps: () => ({ gaps, ms: gapFrames / (ctx ? ctx.sampleRate : 48000) * 1000 }), inputPeakHold: () => { const v = inPeakHold; inPeakHold = 0; return v; },
     openInput, closeInput, input: () => inp, inputLevel: () => { const v = inPeak; inPeak *= 0.9; return v; }, inputEnd: () => ringEnd, inputRange, onInput: cb => { onCap = cb; }, impulse, countClick,
     init, level, renderStretch, XF: () => XF, resume, rate, now, outLatency, context, setTrack, setMaster, setClick, cached, load, dropFile, playSlice, click, stopAll, decode, createBuffer, renderVarispeed };
