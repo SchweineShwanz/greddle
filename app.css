@@ -168,7 +168,7 @@ button.val.tap{min-height:34px!important;width:auto!important;min-width:64px;pad
 .hidden{display:none!important}
 .head.member{background:#1b1420}
 .head.grp .num{font-style:normal}
-.head.member .num{padding-left:6px}
+.head.member .num{padding-left:10px}
 #arrange .ahandle{border-radius:9px;border:1px solid #3b3042;background:#2e2433}
 #bar #bArr{flex:none;width:112px;display:flex;align-items:center;justify-content:center;gap:6px;font-size:13px;font-weight:700;border:1px solid #7fd4e0;background:#1f3236;color:#bfeef4}
 #bar #bArr svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round}
@@ -204,3 +204,14 @@ svg.pl{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.7;str
 #recs .irow .ib{display:inline-flex;align-items:center;justify-content:center;gap:6px;white-space:nowrap}
 #recs .irow .ib svg.pl{width:16px;height:16px}
 #recs .rhead.sel.imp{background:#1f3236}
+/* v0.6.2: tag picker with the tag's colour */
+.tagpick{width:130px;flex:none;height:40px;border-radius:9px;border:1px solid var(--line);background:var(--btn);color:var(--ink);padding:0 8px;display:flex;align-items:center;gap:6px;font-size:13px;font-weight:600;min-width:0}
+.tagpick .tx{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left}
+.tagpick .dot,.tagchoose .dot{width:11px;height:11px;border-radius:6px;flex:none;border:1.5px solid}
+.tagchoose{display:flex;flex-direction:column;gap:6px;max-height:min(62vh,300px);overflow:auto;padding-bottom:4px}
+.tagchoose button{display:flex;align-items:center;gap:8px;text-align:left;min-height:42px}
+.tagchoose button.on{outline:2px solid var(--play);outline-offset:-2px}
+body.arranging #bar #bStop{display:none}
+#rPlace{width:auto;padding:0 12px 0 10px;gap:6px;display:flex;align-items:center;background:#ff8a80;border:0;color:#2a0f0d;font-weight:800;font-size:13px;height:36px;box-shadow:0 2px 8px rgba(0,0,0,.35)}
+#rPlace svg{stroke:#2a0f0d}
+#dlg button small.sub{display:block;font-size:10px;font-weight:500;opacity:.75;margin-top:1px}

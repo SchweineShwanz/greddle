@@ -24,6 +24,7 @@ const AdvImport = (() => {
   }
 
   async function open(file) {
+    if (!(await App.longOk([file]))) return;
     App.busy(true, 'Reading ' + file.name + '…');
     let buf;
     try { await Engine.resume(); buf = await Engine.decode(await file.arrayBuffer()); }

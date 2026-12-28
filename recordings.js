@@ -14,6 +14,7 @@ const Recs = (() => {
     play: '<svg viewBox="0 0 18 18"><path d="M5 3l10 6-10 6z"/></svg>',
     pause: '<svg viewBox="0 0 18 18"><rect x="4" y="3" width="3.5" height="12" rx="1"/><rect x="10.5" y="3" width="3.5" height="12" rx="1"/></svg>',
     stop: '<svg viewBox="0 0 18 18"><rect x="4" y="4" width="10" height="10" rx="1.5"/></svg>',
+    start: '<svg viewBox="0 0 18 18"><path d="M4 3h2v12H4zM15 3L7 9l8 6z"/></svg>',
     rec: '<svg viewBox="0 0 18 18" style="width:14px;height:14px"><circle cx="9" cy="9" r="6" fill="#ff8a80"/></svg>',
     folder: '<svg viewBox="0 0 18 18" class="pl"><path d="M2 5h5l1.5 2H16v7.5H2z"/></svg>',
     trash: '<svg viewBox="0 0 18 18" style="width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.5"><path d="M3.5 5h11M7 5V3h4v2M5 5l.8 10h6.4L13 5M7.5 8v5M10.5 8v5"/></svg>',
@@ -50,7 +51,7 @@ const Recs = (() => {
       const r = cur(); if (r) S.folder = App.folderOf(r, u);
       App.setRecsMode(true);
     } else {
-      Object.assign(S, { marker: 0, ppb: 30, sx: 0 }); // seconds: ppb = pixels per second here
+      Object.assign(S, { marker: 0, ppb: App.V.ppb, sx: 0 }); // every import starts at bar 1
       App.setPreview(null);
     }
     if (!S.folder) S.folder = all().some(r => App.folderOf(r, u) === 'archive') ? 'archive' : all().some(r => App.folderOf(r, u) === 'active') ? 'active' : 'archive';
@@ -94,9 +95,9 @@ const Recs = (() => {
     // switch between the two lists, left of Play
     const sw = el('button', { class: 'ib swt', html: (isRec() ? ICON.folder + ' Imports' : ICON.rec + ' Recordings') });
     sw.onclick = switchMode;
-    S.playBtn = el('button', { class: 'ib', style: 'width:64px', html: ICON.play, 'aria-label': 'Play or pause' });
+    S.playBtn = el('button', { class: 'ib', style: 'width:84px', html: ICON.play, 'aria-label': 'Play or stop' });
     S.playBtn.onclick = togglePlay;
-    const st = el('button', { class: 'ib', style: 'width:64px', html: ICON.stop, 'aria-label': 'Stop' }); st.onclick = () => { App.stop(); paintBar(); draw(); };
+    const st = el('button', { class: 'ib', style: 'width:52px', html: ICON.start, 'aria-label': 'Back to the start' }); st.onclick = () => { S.marker = 0; S.sx = 0; if (App.T.playing) { App.stop(); play(); } draw(); };
     S.vol = el('div', { class: 'sl2' });
     if (isRec()) {
       S.mBtn = el('button', { class: 'ib', style: 'width:44px;font-weight:800', 'aria-label': 'Mute the song' }); S.mBtn.onclick = () => { S.songMute = !S.songMute; applySong(); paintBar(); };
@@ -104,7 +105,7 @@ const Recs = (() => {
       song.className = 'sl2';
       S.clickBtn = el('button', { class: 'ib', html: '<svg viewBox="0 0 18 18" style="width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.6"><path d="M6 16h6L10 3H8zM9 11l5-6"/></svg>', 'aria-label': 'Metronome on or off' });
       S.clickBtn.onclick = () => { App.toggleClick(); paintBar(); };
-      top.append(sw, S.playBtn, st, S.clickBtn, S.mBtn, song, S.vol);
+      top.append(sw, S.playBtn, S.clickBtn, S.mBtn, song, S.vol);
     } else top.append(sw, S.playBtn, st, S.vol);
     S.placeBtn = el('button', { class: 'ib place', html: App.PLACE_ICON + ' Place' + (isRec() ? '' : ' ▾') });
     S.placeBtn.onclick = () => { const r = cur(); if (!r) { App.toast('Choose one first'); return; } if (isRec()) placeRec(r); else placeMenu(r, S.placeBtn); };
@@ -146,7 +147,7 @@ const Recs = (() => {
   }
   function paintBar() {
     if (!S) return;
-    S.playBtn.innerHTML = App.T.playing ? ICON.pause : ICON.play;
+    S.playBtn.innerHTML = App.T.playing ? ICON.stop : ICON.play;
     if (isRec()) {
       S.clickBtn.style.cssText = App.clickOn() ? 'border-color:#ffcf5a;color:#ffcf5a;background:#3a3018' : '';
       S.mBtn.textContent = 'M';
@@ -160,7 +161,7 @@ const Recs = (() => {
   function choose(r) {
     if (isRec()) P().rec.shown = r.id; else S.cur = r.id;
     App.applyAll(); closeMenu(); paint();
-    if (App.T.playing) { App.pause(); play(); }
+    if (App.T.playing) { App.stop(); play(); }
   }
   // double tap: view and marker to the start
   function jumpTo(r) {
@@ -177,15 +178,15 @@ const Recs = (() => {
     if (isRec()) { await App.play(S.sel ? S.sel.a : S.marker, null, true); anim(); return; }
     const r = cur(); if (!r) return;
     S.preview = previewTrack(r); App.setPreview(S.preview);
-    if (S.marker >= durOf(r)) S.marker = 0;
-    await App.play(S.marker / spb(), null, true); anim();
+    if (S.marker >= durOf(r) / spb()) S.marker = 0;
+    await App.play(S.marker, null, true); anim();
   }
-  async function togglePlay() { if (App.T.playing) App.pause(); else await play(); paintBar(); }
+  async function togglePlay() { if (App.T.playing) App.stop(); else await play(); paintBar(); draw(); }
   const nowSec = () => App.currentBeat() * spb();
   function anim() {
     const step = () => {
       if (!S) return;
-      if (!isRec() && App.T.playing) { const r = cur(); if (r && nowSec() >= durOf(r)) { App.stop(); paintBar(); } } // a file ends: stop
+      if (!isRec() && App.T.playing) { const r = cur(); if (r && App.currentBeat() >= durOf(r) / spb()) { App.stop(); paintBar(); } } // a file ends: stop
       draw(); if (App.T.playing) requestAnimationFrame(step); else paintBar();
     };
     requestAnimationFrame(step);
@@ -195,11 +196,12 @@ const Recs = (() => {
   function placeRec(r) { const t = App.placeRec(r, S.sel); if (t) { App.toast(`${App.label(r)} placed on ${App.label(t)}, now in Active. Close this screen to see it.`); paint(); } }
   function placeMenu(r, anchor) {
     pick(`Place ${App.label(r)} · new track at the bottom`, [
-      ['Place at marker', false, () => { if (App.placeImport(r, 'marker')) paint(); }],
       ['Place at start', false, () => { if (App.placeImport(r, 'start')) paint(); }],
+      ['Place at marker', false, () => { if (App.placeImport(r, 'marker')) paint(); }],
       ['Place advanced…', false, () => { App.stop(); AdvImport.openStored(r).then(() => {}); }]]);
   }
   async function addFiles(l) {
+    if (!(await App.longOk(l))) return;
     let n = 0;
     for (const file of l) {
       try {
@@ -218,7 +220,7 @@ const Recs = (() => {
     App.dialog((d, close) => {
       d.append(el('h3', { text: title }));
       items.forEach(([t, on, f]) => { const b = el('button', { class: on ? 'primary' : '', text: t }); b.onclick = () => { close(); f(); }; d.append(b); });
-    });
+    }, true);
   }
   function folderMenu() {
     const u = App.usedSet(), cnt = k => all().filter(r => App.folderOf(r, u) === k).length;
@@ -259,15 +261,7 @@ const Recs = (() => {
       nm.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); nm.blur(); } });
       nm.oninput = () => { r.name = nm.value.trim() || (isRec() ? '' : r.name); App.dirty(); };
       nm.onblur = () => paint();
-      const tg = el('select', { style: 'width:120px;flex:none;height:40px;border-radius:9px;border:1px solid var(--line);background:var(--btn);color:var(--ink);padding:0 6px' });
-      tg.append(el('option', { value: '', text: 'no tag' }));
-      P().tags.forEach(t => tg.append(el('option', { value: t.id, text: t.name })));
-      tg.append(el('option', { value: '+', text: '+ New tag…' }));
-      tg.value = r.tag || '';
-      tg.onchange = () => {
-        if (tg.value === '+') { closeMenu(); App.newTagDialog(tag => { if (tag) r.tag = tag.id; App.dirty(); paint(); itemMenu(menuAt.r, menuAt.anchor, menuAt.fx, menuAt.fy); }); return; }
-        r.tag = tg.value || null; App.dirty(); paint();
-      };
+      const tg = App.tagPicker(() => r.tag, v => { r.tag = v; App.dirty(); paint(); });
       menu.append(el('div', { class: 'row', style: 'gap:6px' }, nm, tg));
     } else menu.append(el('div', { style: 'font-size:13px', text: (r.name || '') + (App.tagOf(r) ? ' · ' + App.tagOf(r).name : '') }));
     menu.append(App.fader('Vol', r.vol ?? 1, v => { setVol(r, v); paintBar(); }));
@@ -279,7 +273,7 @@ const Recs = (() => {
     }
     const b = (html, fn, cls) => { const e = el('button', { html, class: cls || '' }); e.onclick = fn; return e; };
     const place = () => { closeMenu(); if (isRec()) placeRec(r); else placeMenu(r); };
-    const exp = () => { closeMenu(); Export.exportFile(r.file, r.name || App.label(r)); };
+    const exp = () => { closeMenu(); Export.exportFile(r.file, r.name || App.label(r), isRec() ? r.offset : 0); }; // a recording: from its official start
     if (folder === 'active') {
       menu.append(el('div', { class: 'note', style: 'font-size:12px', text: 'Used on ' + App.usersOf(r).join(', ') + '. In use, so no trash.' }));
       menu.append(el('div', { class: 'grid2' }, b(App.PLACE_ICON + ' Place again' + (isRec() ? '' : '…'), place), b(App.EXPORT_ICON + ' Export', exp)));
@@ -340,13 +334,10 @@ const Recs = (() => {
   function rr(x, y, w, h, r) { r = Math.max(0, Math.min(r, w / 2, h / 2)); g.beginPath(); g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + h, r); g.arcTo(x + w, y + h, x, y + h, r); g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath(); }
   function clipOf(r) {
     if (isRec()) { const c = App.recClip(r); return { start: c.start, len: c.len, tAt: u => c.offset + (u - c.start) * spb() }; }
-    return { start: 0, len: durOf(r), tAt: u => u };
+    return { start: 0, len: durOf(r) / spb(), tAt: u => u * spb() };
   }
   function gridLines() {
-    // recordings: one line per bar; imports: a step in seconds that keeps labels apart
-    if (isRec()) { const bpb = P().bpb; let every = 1; while (every * bpb * S.ppb < 30) every *= 2; return { step: bpb, every, lab: k => String(k + 1) }; }
-    const steps = [1, 2, 5, 10, 15, 30, 60, 120, 300]; const st = steps.find(s => s * S.ppb >= 56) || 600;
-    return { step: st, every: 1, lab: k => { const s = k * st, m = Math.floor(s / 60); return m + ':' + String(s % 60).padStart(2, '0'); } };
+    const bpb = P().bpb; let every = 1; while (every * bpb * S.ppb < 30) every *= 2; return { step: bpb, every, lab: k => String(k + 1) };
   }
   function draw() {
     if (!S || !g || !W) return;
@@ -377,7 +368,7 @@ const Recs = (() => {
       g.strokeStyle = col; g.lineWidth = on(r) ? 2 : 1; rr(x1 + 1.5, py + .5, x2 - x1 - 3, ph - 1, 6); g.stroke(); g.lineWidth = 1;
       g.save(); g.beginPath(); g.rect(x1, py, x2 - x1 - 4, ph); g.clip();
       g.fillStyle = '#f2edf4'; g.font = '600 11px system-ui, sans-serif'; g.textBaseline = 'top';
-      const txt = isRec() ? (r.loop ? `loop · take ${r.loop.take + 1} of ${r.loop.n}${r.loop.partial && r.loop.take === r.loop.n - 1 ? ' (unfinished)' : ''}` : f ? f.name : '') : r.name;
+      const txt = isRec() ? (r.loop ? `loop · take ${r.loop.take + 1} of ${r.loop.n}${r.loop.partial && r.loop.take === r.loop.n - 1 ? ' (unfinished)' : ''}` : f ? f.name : '') : `${r.name} · ${App.timeFmt(durOf(r))}`;
       g.fillText(txt, Math.max(x1, 0) + 6, py + 3);
       g.restore();
       g.globalAlpha = 1;
@@ -395,16 +386,16 @@ const Recs = (() => {
     }
     const mx = bx(S.marker); g.fillStyle = '#f2edf4'; g.beginPath(); g.moveTo(mx - 7, RH); g.lineTo(mx + 7, RH); g.lineTo(mx, RH - 10); g.closePath(); g.fill();
     g.strokeStyle = '#3b3042'; g.beginPath(); g.moveTo(0, RH - .5); g.lineTo(W, RH - .5); g.stroke();
-    const pos = App.T.playing ? (isRec() ? App.currentBeat() : nowSec()) : (S.sel ? S.sel.a : S.marker);
+    const pos = App.T.playing ? App.currentBeat() : (S.sel ? S.sel.a : S.marker);
     const x = bx(pos);
     g.fillStyle = App.T.playing ? '#f2edf4' : 'rgba(242,237,244,.75)'; g.fillRect(Math.round(x) - 1, 0, 2, H);
-    if (isRec()) App.drawCounter(g, W, pos, true); else App.drawCounter(g, W, 0, false, pos);
+    App.drawCounter(g, W, pos, true);
   }
 
   // ---------- gestures ----------
   function gestures() {
     const pts = new Map(); let gs = null, lastTap = {};
-    const snap = b => isRec() ? Math.max(0, Math.round(b)) : Math.max(0, b);
+    const snap = b => Math.max(0, Math.round(b)); // the marker sits on the grid in both lists
     cv.addEventListener('pointerdown', e => {
       cv.setPointerCapture(e.pointerId); closeMenu();
       pts.set(e.pointerId, { x: e.offsetX, y: e.offsetY });
@@ -417,7 +408,7 @@ const Recs = (() => {
       if (!pts.has(e.pointerId) || !gs) return;
       pts.set(e.pointerId, { x: e.offsetX, y: e.offsetY });
       const x = e.offsetX, y = e.offsetY, far = Math.hypot(x - gs.x0, y - gs.y0) > 10;
-      if (gs.k === 'pinch') { const [p1, p2] = [...pts.values()]; if (!p2) return; const [lo, hi] = isRec() ? [0.6, 400] : [2, 800]; S.ppb = Math.min(hi, Math.max(lo, gs.ppb0 * (Math.abs(p1.x - p2.x) || 1) / gs.d0)); S.sx = Math.max(0, gs.b * S.ppb - gs.mx); draw(); return; }
+      if (gs.k === 'pinch') { const [p1, p2] = [...pts.values()]; if (!p2) return; const [lo, hi] = [0.6, 400]; S.ppb = Math.min(hi, Math.max(lo, gs.ppb0 * (Math.abs(p1.x - p2.x) || 1) / gs.d0)); S.sx = Math.max(0, gs.b * S.ppb - gs.mx); draw(); return; }
       if (gs.k === 'rpend' && far && isRec()) { gs.k = 'select'; gs.anchor = snap(xb(gs.x0)); }
       if (gs.k === 'select') { const b = snap(xb(x)); S.sel = b === gs.anchor ? null : { a: Math.min(b, gs.anchor), b: Math.max(b, gs.anchor) }; if (S.sel) S.marker = S.sel.a; draw(); return; }
       if ((gs.k === 'tpend' || gs.k === 'rpend') && far) { gs.k = 'scroll'; clearTimeout(gs.long); }
@@ -441,6 +432,7 @@ const Recs = (() => {
     };
     cv.addEventListener('pointerup', end); cv.addEventListener('pointercancel', end);
   }
+  document.addEventListener('pointerdown', e => { if (menu && !menu.contains(e.target) && !e.target.closest('.dd') && !e.target.closest('#dlg') && !e.target.closest('#dim')) closeMenu(); }, true);
   window.addEventListener('resize', () => { if (S) resize(); });
   window.addEventListener('greddle-resize', () => { if (S) resize(); });
 

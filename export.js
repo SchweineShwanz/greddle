@@ -17,7 +17,7 @@ const Export = (() => {
     if (!cfg.rate) cfg.rate = p.rate;
     App.dialog((d, close) => {
       const body = el('div', { style: 'display:flex;flex-direction:column;gap:6px' });
-      const seg = (opts, cur, on) => { const r = el('div', { class: 'btnrow', style: 'flex:1' }); opts.forEach(([v, t, ok = true]) => { const b = el('button', { class: v === cur ? 'primary' : '', text: t }); if (!ok) b.disabled = true; b.onclick = () => { on(v); paint(); }; r.append(b); }); return r; };
+      const seg = (opts, cur, on) => segRow(opts, cur, v => { on(v); paint(); });
       const rowL = (t, x) => el('div', { class: 'row' }, el('span', { style: 'width:70px;flex:none', text: t }), x);
       const info = el('p', { class: 'note', style: 'margin:0' });
       const paint = () => {
@@ -28,7 +28,7 @@ const Export = (() => {
           rowL('What', seg([['clip', 'Selected clip', !!selClip], ['track', 'Selected track', !!selTrack], ['song', 'Full song'], ['arr', 'Full arrangement']], cfg.what, v => { cfg.what = v; })),
           rowL('Edits', seg([[true, 'With edits'], [false, 'Raw clips']], cfg.edits, v => { cfg.edits = v; })),
           rowL('Format', seg([[16, '16 bit'], [24, '24 bit']], cfg.bits, v => { cfg.bits = v; })),
-          rowL('Rate', seg([[44100, '44.1 kHz'], [48000, '48 kHz']], cfg.rate, v => { cfg.rate = v; })),
+          rowL('Rate', seg(rateOpts(), cfg.rate, v => { cfg.rate = v; })),
           info);
         const t = cfg.what;
         info.textContent = (t === 'clip' ? `${App.label(selClip.track)} · ${App.barsTxt(selClip.clip.start, selClip.clip.start + selClip.clip.len)}` :
@@ -44,6 +44,15 @@ const Export = (() => {
       d.append(el('h3', { text: 'Export audio' }), body, el('p', { class: 'note', text: 'Saved as WAV to your Downloads folder.' }), el('div', { class: 'btnrow' }, c, go));
     });
   }
+
+  // buttons in a row; a label may carry a small line under it
+  function segRow(opts, cur, on) {
+    const r = el('div', { class: 'btnrow', style: 'flex:1' });
+    opts.forEach(([v, t, ok = true, sub]) => { const b = el('button', { class: v === cur ? 'primary' : '' }); b.append(t); if (sub) b.append(el('small', { class: 'sub', text: sub })); if (!ok) b.disabled = true; b.onclick = () => on(v); r.append(b); });
+    return r;
+  }
+  // the rate the project runs at gets "project rate": no conversion at all
+  const rateOpts = () => [[44100, '44.1 kHz', true, Engine.rate() === 44100 ? 'project rate' : ''], [48000, '48 kHz', true, Engine.rate() === 48000 ? 'project rate' : '']];
 
   // ---------- rendering ----------
   // one track as stereo audio between song beats a and b; mix = apply the song's mute/solo
@@ -62,14 +71,27 @@ const Export = (() => {
     for (let i = 0; i < frames; i++) { out[0][i] = L[i] * Math.min(gl, gain * 1.4143); out[1][i] = R[i] * Math.min(gr, gain * 1.4143); }
     return out;
   }
+  // high-quality sample rate conversion (windowed sinc); the browser's own one loses treble and adds junk
+  function kaiserI0(x) { let sum = 1, t = 1; for (let k = 1; k < 30; k++) { t *= (x / (2 * k)) * (x / (2 * k)); sum += t; if (t < 1e-12 * sum) break; } return sum; }
   async function resample(chs, from, to) {
     if (from === to) return chs;
-    const len = chs[0].length, n = Math.max(1, Math.round(len * to / from));
-    const oc = new OfflineAudioContext(chs.length, n, to), b = oc.createBuffer(chs.length, len, from);
-    chs.forEach((c, k) => b.getChannelData(k).set(c));
-    const s = oc.createBufferSource(); s.buffer = b; s.connect(oc.destination); s.start();
-    const r = await oc.startRendering();
-    return chs.map((_, k) => r.getChannelData(k));
+    const ratio = to / from, cut = Math.min(1, ratio) * 0.94, Z = 16, PH = 512, beta = 8, half = Z / cut;
+    const W = Math.ceil(half), tab = new Float32Array(Math.ceil(half * PH) + 2), i0b = kaiserI0(beta);
+    for (let k = 0; k < tab.length; k++) { const u = k / PH; if (u > half) break; const xx = cut * u, sinc = xx === 0 ? 1 : Math.sin(Math.PI * xx) / (Math.PI * xx), w = u / half; tab[k] = cut * sinc * kaiserI0(beta * Math.sqrt(Math.max(0, 1 - w * w))) / i0b; }
+    const len = chs[0].length, n = Math.max(1, Math.round(len * ratio));
+    const out = [];
+    for (const x of chs) {
+      const y = new Float32Array(n);
+      for (let j = 0; j < n; j++) {
+        const t = j / ratio, c = Math.floor(t); let acc = 0;
+        const a0 = Math.max(0, c - W + 1), a1 = Math.min(len - 1, c + W);
+        for (let i = a0; i <= a1; i++) { const u = Math.abs(t - i) * PH, k = u | 0; if (k + 1 >= tab.length) continue; const fr = u - k; acc += x[i] * (tab[k] + (tab[k + 1] - tab[k]) * fr); }
+        y[j] = acc;
+        if ((j & 65535) === 65535) await new Promise(r => setTimeout(r, 0)); // keep the screen alive
+      }
+      out.push(y);
+    }
+    return out;
   }
   const peakOf = chs => { let p = 0; for (const c of chs) for (let i = 0; i < c.length; i++) { const v = Math.abs(c[i]); if (v > p) p = v; } return p; };
   function wav(chs, rate, bits) {
@@ -150,6 +172,7 @@ const Export = (() => {
         for (const t of tracks) { $busy(`Exporting ${App.label(t)}…`); files.push({ name: `${App.label(t)} ${safe(t.name)}`, chs: await renderTrack(t, A, B, edits, false) }); }
       }
       $busy('Checking the level…');
+      if (rate !== cfg.rate) $busy('Converting the sample rate…');
       for (const f of files) f.chs = await resample(f.chs, rate, cfg.rate);
       const pk = Math.max(...files.map(f => peakOf(f.chs)));
       App.busy(false);
@@ -198,18 +221,32 @@ const Export = (() => {
     });
   }
 
-  // one stored file, raw, as WAV (from Select recording or the Imports list), in the last export format
-  async function exportFile(fileId, name) {
-    const p = P(), f = App.files.get(fileId); if (!f) { App.toast('That file is missing'); return; }
-    if (!cfg.rate) cfg.rate = p.rate;
+  // one stored file, raw, as WAV (from Select recording or the Imports list); from = seconds into the file
+  // where it really starts (a recording: after the count-in and the timing shift)
+  function exportFile(fileId, name, from) {
+    const f0 = App.files.get(fileId); if (!f0) { App.toast('That file is missing'); return; }
+    const o = { bits: 24, rate: Engine.rate() };
+    App.dialog((d, close) => {
+      const body = el('div', { style: 'display:flex;flex-direction:column;gap:6px' });
+      const rowL = (t, x) => el('div', { class: 'row' }, el('span', { style: 'width:70px;flex:none', text: t }), x);
+      const paint = () => { body.innerHTML = ''; body.append(rowL('Format', segRow([[16, '16 bit'], [24, '24 bit']], o.bits, v => { o.bits = v; paint(); })), rowL('Rate', segRow(rateOpts(), o.rate, v => { o.rate = v; paint(); }))); };
+      paint();
+      const go = el('button', { class: 'primary', text: 'Export' }); go.onclick = () => { close(); writeFile(f0, name, from || 0, o); };
+      const c = el('button', { text: 'Cancel' }); c.onclick = close;
+      d.append(el('h3', { text: 'Export ' + name }), body, el('p', { class: 'note', text: '24 bit at the project rate is an exact copy. Saved as WAV to your Downloads folder.' }), el('div', { class: 'btnrow' }, c, go));
+    }, true);
+  }
+  async function writeFile(f, name, from, o) {
+    const p = P();
     App.busy(true, 'Exporting ' + name + '…');
     try {
-      const buf = await Media.readRange(f, 0, f.length);
+      const a = Math.max(0, Math.min(f.length - 1, Math.round(from * f.rate)));
+      const buf = await Media.readRange(f, a, f.length - a);
       let chs = []; for (let c = 0; c < buf.numberOfChannels; c++) chs.push(buf.getChannelData(c));
-      if (buf.sampleRate !== cfg.rate) chs = await resample(chs, buf.sampleRate, cfg.rate);
-      download(new Blob([wav(chs, cfg.rate, cfg.bits)], { type: 'audio/wav' }), `${safe(p.name)} ${stamp()} ${safe(name)}.wav`);
+      if (buf.sampleRate !== o.rate) { $busy('Converting the sample rate…'); chs = await resample(chs, buf.sampleRate, o.rate); }
+      download(new Blob([wav(chs, o.rate, o.bits)], { type: 'audio/wav' }), `${safe(p.name)} ${stamp()} ${safe(name)}.wav`);
       App.busy(false);
-      App.toast(`Exported to your Downloads (${cfg.bits} bit, ${cfg.rate / 1000} kHz, as set in Export audio)`);
+      App.toast(`Exported to your Downloads (${o.bits} bit, ${o.rate / 1000} kHz)`);
     } catch (e) { App.busy(false); App.toast('Export failed: ' + e.message); }
   }
 

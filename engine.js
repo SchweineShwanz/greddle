@@ -93,16 +93,19 @@ const Engine = (() => {
   // Play part of a piece on a track. fadeIn/fadeOut are lengths in seconds (0 = none):
   // 3 ms where a clip starts or ends, a 5 ms crossfade where two pieces join.
   // vol: [[time, gain], ...] in context time = the clip volume and volume line for this piece.
+  const S_IN = Float32Array.from({ length: 33 }, (_, i) => 0.5 - 0.5 * Math.cos(Math.PI * i / 32)), S_OUT = S_IN.slice().reverse();
   function playSlice(buffer, trackId, when, offset, duration, fadeIn, fadeOut, vol) {
     if (duration <= 0.0005) return null;
     const src = ctx.createBufferSource();
     src.buffer = buffer;
     let out = src;
-    if (fadeIn || fadeOut) {
-      const g = ctx.createGain();
-      g.gain.setValueAtTime(fadeIn ? 0 : 1, when);
-      if (fadeIn) g.gain.linearRampToValueAtTime(1, when + Math.min(fadeIn, duration / 2));
-      if (fadeOut) { g.gain.setValueAtTime(1, when + duration - Math.min(fadeOut, duration / 2)); g.gain.linearRampToValueAtTime(0, when + duration); }
+    // a fade is a length in seconds (straight) or { len, s: true } (S-shaped, gentler)
+    const fi = typeof fadeIn === 'object' && fadeIn ? fadeIn : { len: fadeIn || 0 }, fo = typeof fadeOut === 'object' && fadeOut ? fadeOut : { len: fadeOut || 0 };
+    if (fi.len || fo.len) {
+      const g = ctx.createGain(), li = Math.max(0, Math.min(fi.len, duration / 2 - 2e-4)), lo = Math.max(0, Math.min(fo.len, duration / 2 - 2e-4));
+      g.gain.setValueAtTime(li ? 0 : 1, when);
+      if (li) { if (fi.s) g.gain.setValueCurveAtTime(S_IN, when, li); else g.gain.linearRampToValueAtTime(1, when + li); }
+      if (lo) { g.gain.setValueAtTime(1, when + duration - lo); if (fo.s) g.gain.setValueCurveAtTime(S_OUT, when + duration - lo + 1e-6, lo - 1e-6); else g.gain.linearRampToValueAtTime(0, when + duration); }
       out.connect(g); out = g;
     }
     if (vol && vol.length) {

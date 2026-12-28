@@ -1,6 +1,6 @@
 // Greddle - arrangement screen, transport, projects, tags, quick import.
 'use strict';
-const VERSION = 'v0.6.1';
+const VERSION = 'v0.6.2';
 const $ = id => document.getElementById(id);
 const COLORS = ['#7fd4e0', '#c3adff', '#ffad73', '#9be39b', '#ff8a80', '#f2c94c', '#f28ad0', '#a0b4ff'];
 const DEFAULT_COLOR = '#b8aec0';
@@ -250,10 +250,24 @@ const App = (() => {
   function passEnd(from) { return loopActive() ? P.loop.end : Infinity; } // without loop: keeps playing until Stop
   function addPass(from, time) { T.passes.push({ from, end: passEnd(from), time, sched: from, done: new Set() }); if (T.passes.length > 4) T.passes.shift(); }
 
+  // clip edges: two clips that touch crossfade (no dip); an edge against silence gets an S-shaped fade,
+  // placed outside the clip when the file has audio there, so the clip itself stays untouched
+  const EDGE_S = 0.003;
+  function edgeSpecs(clips) {
+    const s = spb(), m = new Map(), live = clips.filter(c => !c.mute && files.get(c.file));
+    const before = c => c.offset >= EDGE_S, after = c => { const f = files.get(c.file); return f.length / f.rate - (c.offset + c.len * s) >= EDGE_S; };
+    for (const c of live) m.set(c, { in: { len: EDGE_S, s: true, out: before(c) }, out: { len: EDGE_S, s: true, out: after(c) } });
+    for (const A of live) for (const B of live) if (A !== B && Math.abs(A.start + A.len - B.start) < 1e-6) {
+      const mode = after(A) ? 'after' : before(B) ? 'before' : 'dip';
+      m.get(A).out = { len: EDGE_S, s: mode === 'dip', out: mode === 'after' };
+      m.get(B).in = { len: EDGE_S, s: mode === 'dip', out: mode === 'before' };
+    }
+    return m;
+  }
   // the pieces of audio needed for beats a..b of one pass
   function pieces(a, b) {
     const out = [], s = spb();
-    for (const t of playTracks()) for (const c of t.clips) {
+    for (const t of playTracks()) { const specs = edgeSpecs(t.clips); for (const c of t.clips) {
       const x = Math.max(a, c.start), y = Math.min(b, c.start + c.len);
       if (y <= x || c.mute) continue;
       const f = files.get(c.file); if (!f) continue;
@@ -266,10 +280,10 @@ const App = (() => {
       let first = true;
       while (dur > 0.0005) {
         const i = Math.floor(fo / cd + 1e-9), within = fo - i * cd, n = Math.min(dur, cd - within);
-        out.push({ t, c, f, i, within, n, beat, first, last: n >= dur - 1e-6, clipStart: x === c.start || skipped, clipEnd: Math.abs(y - (c.start + c.len)) < 1e-6 });
+        out.push({ t, c, f, i, within, n, beat, first, last: n >= dur - 1e-6, clipStart: x === c.start || skipped, clipEnd: Math.abs(y - (c.start + c.len)) < 1e-6, edgeIn: x === c.start && !skipped, e: specs.get(c) });
         fo += n; dur -= n; beat += n / s; first = false;
       }
-    }
+    } }
     return out;
   }
   // Each piece of audio is scheduled once, whole (up to 10 s or the clip end), so joins are rare.
@@ -287,6 +301,9 @@ const App = (() => {
       let fadeOut = p.last ? ((p.clipEnd || Math.abs(p.beat + p.n / s - pass.end) < 1e-6) ? EDGE : 0) : 0;
       let when = tAt(pass, p.beat), off = p.within, dur = Math.min(p.n, buf.duration - p.within);
       if (!p.last && buf.extra) { dur = Math.min(p.n + buf.extra, buf.duration - p.within); fadeOut = buf.extra; }
+      const E = p.e;
+      if (E && p.first && p.edgeIn) { if (E.in.out && off >= E.in.len) { when -= E.in.len; off -= E.in.len; dur += E.in.len; } fadeIn = { len: E.in.len, s: E.in.s }; }
+      if (E && p.last && p.clipEnd && !(Math.abs(p.beat + p.n / s - pass.end) < 1e-6 && p.c.start + p.c.len > pass.end + 1e-6)) { if (E.out.out && off + dur + E.out.len <= buf.duration + 1e-9) dur += E.out.len; fadeOut = { len: E.out.len, s: E.out.s }; }
       const late = Engine.now() - when;
       if (late > 0) { when += late; off += late; dur -= late; fadeIn = 0; }
       if (dur > 0.002) track(Engine.playSlice(buf, p.t.id, when, off, dur, fadeIn, fadeOut, volPoints(p.c, p.beat + (when - tAt(pass, p.beat)) / s, when, dur)));
@@ -340,7 +357,7 @@ const App = (() => {
 
   let clickOn = false;
   function updateBar() {
-    $('playIcon').innerHTML = T.playing ? '<rect x="4" y="3" width="3.5" height="12" rx="1"/><rect x="10.5" y="3" width="3.5" height="12" rx="1"/>' : '<path d="M5 3l10 6-10 6z"/>';
+    $('playIcon').innerHTML = T.playing ? (AM.on ? '<rect x="4" y="4" width="10" height="10" rx="1.5"/>' : '<rect x="4" y="3" width="3.5" height="12" rx="1"/><rect x="10.5" y="3" width="3.5" height="12" rx="1"/>') : '<path d="M5 3l10 6-10 6z"/>';
     $('bLoop').classList.toggle('on', P.loop.on);
     $('bClick').classList.toggle('on', clickOn);
   }
@@ -521,12 +538,19 @@ const App = (() => {
     const mx = beatToX(P.marker);
     g.fillStyle = '#f2edf4'; g.beginPath(); g.moveTo(mx - 7, RULER_H); g.lineTo(mx + 7, RULER_H); g.lineTo(mx, RULER_H - 10); g.closePath(); g.fill();
     g.strokeStyle = '#3b3042'; g.beginPath(); g.moveTo(0, RULER_H - .5); g.lineTo(W, RULER_H - .5); g.stroke();
-    drawCounter(g, W, T.playing ? currentBeat() : T.paused ? T.pos : startPoint(), true);
+    let cb = T.playing ? currentBeat() : T.paused ? T.pos : startPoint();
+    const lv = Rec.live(), early = lv && T.playing ? lv.when - (Engine.now() - Engine.outLatency()) : 0;
+    if (early > 0) drawCounter(g, W, -early / spb(), true, -early); // count-in: -1.1 … up to the take's start
+    else drawCounter(g, W, cb, true);
   }
   // the counter: bars.beats over minutes:seconds. Not tappable. Playhead while playing, marker when stopped.
-  const timeFmt = sec => { sec = Math.max(0, sec); const m = Math.floor(sec / 60), s = sec - m * 60; return m + ':' + (s < 10 ? '0' : '') + s.toFixed(1); };
+  const timeFmt = sec => { const neg = sec < -0.05; sec = Math.abs(sec); const m = Math.floor(sec / 60), s = sec - m * 60; return (neg ? '-' : '') + m + ':' + (s < 10 ? '0' : '') + s.toFixed(1); };
   function drawCounter(gc, W, beat, bars, secOverride) {
-    const l1 = bars ? (beat < 0 ? '-' : '') + (Math.floor(Math.abs(beat) / P.bpb) + (beat < 0 ? 0 : 1)) + '.' + (Math.floor(((Math.abs(beat) % P.bpb) + P.bpb) % P.bpb) + 1) : null;
+    let l1 = null;
+    if (bars) {
+      if (beat < -1e-9) { const k = Math.ceil(-beat - 1e-9), bt = P.bpb - ((k - 1) % P.bpb); l1 = '-' + (Math.floor((k - 1) / P.bpb) + 1) + '.' + bt; } // count-in: -1.1 … -1.4, then bar 1
+      else l1 = (Math.floor(beat / P.bpb) + 1) + '.' + (Math.floor(beat % P.bpb) + 1);
+    }
     const l2 = timeFmt(secOverride != null ? secOverride : beat * spb());
     gc.font = '700 11px system-ui, sans-serif'; gc.textBaseline = 'top';
     const w = Math.max(l1 ? gc.measureText(l1).width : 0, gc.measureText(l2).width) + 12, h = l1 ? 30 : 17;
@@ -544,7 +568,7 @@ const App = (() => {
     $('rNum').innerHTML = 'R<small>select</small>';
     const box = $('heads'); box.innerHTML = ''; box.style.transform = `translateY(${-V.sy}px)`;
     lanes().forEach(t => {
-      const row = el('div', { class: 'head' + (selTrack === t ? ' sel' : '') + (t.group ? ' member' : '') + (t.kind === 'G' ? ' grp' : ''), style: `height:${V.trackH}px` + (t.group ? `;border-left:3px solid ${colorOf(groupOf(t))}` : '') });
+      const row = el('div', { class: 'head' + (selTrack === t ? ' sel' : '') + (t.group ? ' member' : '') + (t.kind === 'G' ? ' grp' : ''), style: `height:${V.trackH}px` + (t.group ? `;background-image:linear-gradient(to right,transparent 6px,${colorOf(groupOf(t))} 6px,${colorOf(groupOf(t))} 9px,transparent 9px)` : '') });
       const num = el('button', { class: 'num', style: `color:${colorOf(t)}` }, label(t), el('small', { text: t.name }));
       num.onclick = () => { selTrack = selTrack === t ? null : t; selClip = null; renderHeads(); draw(); };
       const ms = el('button', { class: 'ms' + (t.ms ? ' ' + t.ms : ''), 'aria-label': 'Normal, mute or solo', text: t.ms === 'm' ? 'M' : t.ms === 's' ? 'S' : '–' });
@@ -566,7 +590,7 @@ const App = (() => {
     const eh = el('div', { class: 'head empty' + (selTrack === 'empty' ? ' sel' : ''), style: `height:${V.trackH}px` });
     const fb = el('button', { class: 'lbtn', 'aria-label': 'Open the Imports list', html: '<svg viewBox="0 0 18 18"><path d="M2 5h5l1.5 2H16v7.5H2z"/></svg>' });
     fb.onclick = () => Recs.open('imp');
-    const en = el('button', { class: 'num', html: '<small style="margin-top:0">empty</small>' });
+    const en = el('button', { class: 'num', html: 'T–<small>empty</small>' });
     en.onclick = () => { selTrack = selTrack === 'empty' ? null : 'empty'; selClip = null; renderHeads(); draw(); };
     eh.append(fb, en); box.append(eh);
   }
@@ -642,11 +666,30 @@ const App = (() => {
   }
 
   // ---------- dialogs ----------
-  function dialog(build) {
+  // soft: a tap outside the box closes it and keeps whatever was chosen (choice menus)
+  let softClose = null;
+  function dialog(build, soft) {
     const d = $('dlg'); d.innerHTML = ''; $('dim').classList.remove('hidden'); d.classList.remove('hidden');
-    const close = () => { d.classList.add('hidden'); $('dim').classList.add('hidden'); d.innerHTML = ''; };
+    const close = () => { d.classList.add('hidden'); $('dim').classList.add('hidden'); d.innerHTML = ''; softClose = null; };
+    softClose = soft ? close : null;
     build(d, close);
     return close;
+  }
+  // our own tag chooser (the phone's native list misbehaves near the gesture bar): coloured button + list
+  function tagPicker(get, set, onNew) {
+    const b = el('button', { class: 'tagpick' });
+    const paint = () => { const t = P.tags.find(x => x.id === get()); b.innerHTML = ''; b.style.borderColor = t ? t.color : ''; b.style.background = t ? t.color + '2a' : '';
+      b.append(el('span', { class: 'dot', style: 'background:' + (t ? t.color : 'transparent') + ';border-color:' + (t ? t.color : '#8a7e91') }), el('span', { class: 'tx', text: t ? t.name : 'no tag' }), el('span', { html: '<svg viewBox="0 0 12 12" style="width:10px;height:10px;fill:none;stroke:currentColor;stroke-width:1.6"><path d="M2 4l4 4 4-4"/></svg>' })); };
+    b.onclick = () => dialog((d, close) => {
+      d.append(el('h3', { text: 'Tag' }));
+      const list = el('div', { class: 'tagchoose' });
+      const item = (txt, col, on, fn) => { const i = el('button', { class: on ? 'on' : '', style: col ? `border-color:${col};background:${col}22` : '' }, el('span', { class: 'dot', style: col ? `background:${col};border-color:${col}` : 'border-color:#8a7e91' }), txt); i.onclick = () => { close(); fn(); }; list.append(i); };
+      item('+ New tag…', null, false, () => newTagDialog(tag => { if (tag) { set(tag.id); paint(); } if (onNew) onNew(tag); }));
+      item('no tag', null, !get(), () => { set(null); paint(); });
+      P.tags.forEach(t => item(t.name, t.color, get() === t.id, () => { set(t.id); paint(); }));
+      d.append(list);
+    }, true);
+    paint(); return b;
   }
   function textInput(value, max) {
     const i = el('input', { type: 'text', value: value || '', maxlength: max || 40 });
@@ -959,28 +1002,34 @@ const App = (() => {
 
   // ---------- rendering clips to audio (join, warp, align, edit clip preview) ----------
   async function renderRange(clips, a, b, raw) {
-    const s = spb(), rate = Engine.rate(), frames = Math.max(1, Math.round((b - a) * s * rate));
+    const s = spb(), rate = Engine.rate(), frames = Math.max(1, Math.round((b - a) * s * rate)), specs = raw ? null : edgeSpecs(clips);
+    const shape = (t, S) => S ? 0.5 - 0.5 * Math.cos(Math.PI * t) : t;
     let ch = 1; for (const c of clips) { const f = files.get(c.file); if (f && f.channels > 1) ch = 2; }
     const out = Engine.createBuffer(ch, frames);
     for (const c of clips) {
       if (c.mute && !raw) continue;
       const f = files.get(c.file); if (!f) continue;
       const x = Math.max(a, c.start), y = Math.min(b, c.start + c.len); if (y <= x) continue;
-      const n = Math.round((y - x) * s * rate), o0 = Math.round((x - a) * s * rate);
-      const src = await Media.readRange(f, Math.round((c.offset + (x - c.start) * s) * f.rate), n);
-      const fade = Math.round(rate * 0.003), edgeA = Math.abs(x - c.start) < 1e-9, edgeB = Math.abs(y - c.start - c.len) < 1e-9, gn = c.gain ?? 1;
+      const n = Math.round((y - x) * s * rate), o0 = Math.round((x - a) * s * rate), st = Math.round((c.offset + (x - c.start) * s) * f.rate);
+      const fade = Math.round(rate * EDGE_S), edgeA = Math.abs(x - c.start) < 1e-9, edgeB = Math.abs(y - c.start - c.len) < 1e-9, gn = c.gain ?? 1;
+      const E = specs && specs.get(c);
+      // outward fades use the file's audio just outside the clip, when it's there and inside the export
+      const pre = E && edgeA && E.in.out && o0 >= fade && st >= fade ? fade : 0;
+      const post = E && edgeB && E.out.out && o0 + n + fade <= frames && st + n + fade <= f.length ? fade : 0;
+      const sIn = E ? E.in.s : false, sOut = E ? E.out.s : false;
+      const src = await Media.readRange(f, st - pre, n + pre + post);
       for (let k = 0; k < ch; k++) {
         const d = src.getChannelData(Math.min(k, src.numberOfChannels - 1)), o = out.getChannelData(k);
         let ev = 1;
-        for (let i = 0; i < n && o0 + i < frames; i++) {
-          let v = d[i];
+        for (let i = 0; i < n + pre + post && o0 - pre + i < frames; i++) {
+          let v = d[i]; const j = i - pre;
           if (!raw) {
-            if (c.env && i % 64 === 0) ev = envAt(c.env, (x - c.start) + i / rate / s);
+            if (c.env && i % 64 === 0) ev = envAt(c.env, Math.max(0, Math.min(c.len, (x - c.start) + j / rate / s)));
             v *= ev * gn;
-            if (edgeA && i < fade) v *= i / fade;
-            if (edgeB && n - i < fade) v *= (n - i) / fade;
+            if (edgeA) { if (pre) { if (j < 0) v *= shape(i / pre, sIn); } else if (j < fade) v *= shape(j / fade, sIn); }
+            if (edgeB) { if (post) { if (j >= n) v *= shape((n + post - j) / post, sOut); } else if (n - j < fade) v *= shape((n - j) / fade, sOut); }
           }
-          o[o0 + i] += v;
+          o[o0 - pre + i] += v;
         }
       }
     }
@@ -1318,12 +1367,7 @@ const App = (() => {
       const nm = el('input', { type: 'text', value: r.name || '', maxlength: 40, placeholder: label(r) + ' · name this take', style: 'flex:1;min-width:0' });
       nm.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); nm.blur(); } });
       nm.oninput = () => { r.name = nm.value.trim(); renderHeads(); draw(); dirty(); };
-      const tg = el('select', { style: 'width:120px;flex:none;height:40px;border-radius:9px;border:1px solid var(--line);background:var(--btn);color:var(--ink);padding:0 6px' });
-      tg.append(el('option', { value: '', text: 'no tag' }));
-      P.tags.forEach(t => tg.append(el('option', { value: t.id, text: t.name })));
-      tg.append(el('option', { value: '+', text: '+ New tag…' }));
-      tg.value = r.tag || '';
-      tg.onchange = () => { if (tg.value === '+') { closePop(); newTagDialog(tag => { if (tag) r.tag = tag.id; renderHeads(); draw(); dirty(); recMenu(x, y); }); return; } r.tag = tg.value || null; renderHeads(); draw(); dirty(); };
+      const tg = tagPicker(() => r.tag, v => { r.tag = v; renderHeads(); draw(); dirty(); });
       pop.append(el('div', { class: 'row', style: 'gap:6px' }, nm, tg), fader('Vol', r.vol ?? 1, v => { r.vol = v; applyRec(); dirty(); }));
       if (r.loop) {
         const v = el('b', { style: 'flex:1;text-align:center', text: `take ${r.loop.take + 1} of ${r.loop.n}` });
@@ -1440,7 +1484,27 @@ const App = (() => {
 
   // ---------- quick import ----------
   let importAt = 'marker';
+  // very long files can run the phone out of memory while importing: ask first (over 20 minutes)
+  function durationOf(file) {
+    return new Promise(res => {
+      const a = document.createElement('audio'), url = URL.createObjectURL(file); let done = false;
+      const fin = v => { if (done) return; done = true; URL.revokeObjectURL(url); res(v); };
+      a.preload = 'metadata'; a.onloadedmetadata = () => fin(isFinite(a.duration) ? a.duration : 0); a.onerror = () => fin(0);
+      setTimeout(() => fin(0), 3000); a.src = url;
+    });
+  }
+  async function longOk(list) {
+    const long = [];
+    for (const f of list) { const d = await durationOf(f); if (d > 20 * 60) long.push(`${f.name} (${Math.round(d / 60)} min)`); }
+    if (!long.length) return true;
+    return new Promise(res => dialog((d, close) => {
+      const go = el('button', { class: 'danger', text: 'Import anyway' }); go.onclick = () => { close(); res(true); };
+      const c = el('button', { class: 'primary', text: 'Cancel' }); c.onclick = () => { close(); res(false); };
+      d.append(el('h3', { text: 'Very long file' }), el('p', { class: 'note', style: 'font-size:14px', text: `${long.join(', ')} ${long.length > 1 ? 'are' : 'is'} over 20 minutes. Importing a file this long can crash Greddle, because the phone runs out of memory while it reads the whole file. Import anyway?` }), el('div', { class: 'btnrow' }, c, go));
+    }));
+  }
   async function quickImport(list) {
+    if (!(await longOk(list))) return;
     const at = importAt === 'start' ? P.songStart : P.marker;
     remember();
     let n = 0;
@@ -1567,7 +1631,7 @@ const App = (() => {
   $('zoomBtn').onclick = zoomMenu;
   $('bPlay').onclick = () => {
     if (Rec.live()) { Rec.stop(); return; }
-    if (AM.on) { if (T.playing) { pause(); return; } if (!AM.sel && !AM.full) { toast('Tap a track to hear it, or switch on Full mix'); return; } play(null, null, true); return; }
+    if (AM.on) { if (T.playing) { stop(); return; } /* arrange mode: one play/stop button */ if (!AM.sel && !AM.full) { toast('Tap a track to hear it, or switch on Full mix'); return; } play(null, null, true); return; }
     T.playing ? pause() : play();
   };
   $('bStop').onclick = () => { if (Rec.live()) Rec.stop(); else stop(); };
@@ -1619,6 +1683,7 @@ const App = (() => {
     if (['INPUT', 'SELECT', 'TEXTAREA'].includes(e.target.tagName)) return;
     if (e.code === 'Space') { e.preventDefault(); T.playing ? pause() : play(); }
   });
+  $('dim').addEventListener('click', () => { if (softClose) softClose(); });
   document.addEventListener('pointerdown', e => { if (!pop.contains(e.target) && !e.target.closest('#zoomBtn') && !e.target.closest('.dd') && !e.target.closest('#pList') && !e.target.closest('#dlg') && !e.target.closest('#dim')) closePop(); }, true);
   // redraw after coming back from the file picker or another app. The phone's bars can still be
   // showing for a moment, so measure again a few times (fixes the dark band after returning).
@@ -1660,7 +1725,7 @@ const App = (() => {
   }
   start().catch(e => { busy(false); toast('Start failed: ' + e.message); console.error(e); });
 
-  return { setPreview: t => { preview = t; applyAll(); }, usedSet, isUsed, folderOf, usersOf, derive, newImport, placeImport, trashItem, newTagDialog, PLACE_ICON, EXPORT_ICON, timeFmt, drawCounter, renderRange, heardInMix, songEnd, selected: () => ({ clip: selClip, track: selTrack }), arrangeMode, AM, lanes, membersOf, groupOf, numStr, setRecsMode: on => { recsMode = on; applyAll(); }, audioRestart, trashRec, toggleClick: () => $('bClick').onclick(), clickOn: () => clickOn, pause: () => pause(), tagOf, recClip, shownRec, recName, recLoopLen, placeRec, applyAll, play, stop, halt, currentBeat, snap, startPoint, setRecording: on => { recording = on; recT = null; applyAll(); }, setSongGain: v => { songGain = v; applyAll(); }, draw: () => draw(), renderHeads: () => renderHeads(), updateBar: () => updateBar(), loop: () => loop(), renameTagDialog, REC_COLOR, newTrack,
+  return { longOk, tagPicker, setPreview: t => { preview = t; applyAll(); }, usedSet, isUsed, folderOf, usersOf, derive, newImport, placeImport, trashItem, newTagDialog, PLACE_ICON, EXPORT_ICON, timeFmt, drawCounter, renderRange, heardInMix, songEnd, selected: () => ({ clip: selClip, track: selTrack }), arrangeMode, AM, lanes, membersOf, groupOf, numStr, setRecsMode: on => { recsMode = on; applyAll(); }, audioRestart, trashRec, toggleClick: () => $('bClick').onclick(), clickOn: () => clickOn, pause: () => pause(), tagOf, recClip, shownRec, recName, recLoopLen, placeRec, applyAll, play, stop, halt, currentBeat, snap, startPoint, setRecording: on => { recording = on; recT = null; applyAll(); }, setSongGain: v => { songGain = v; applyAll(); }, draw: () => draw(), renderHeads: () => renderHeads(), updateBar: () => updateBar(), loop: () => loop(), renameTagDialog, REC_COLOR, newTrack,
     remember, afterEdit, renderClip, clearRegion, envSlice, envAt, fader, volPos, fromPos, dbFmt, label, colorOf, repeatBtn, segBtns, gridMenu, gridName, barsTxt, _pieces: (a, b) => pieces(a, b).map(q => ({ t: q.t.name, i: q.i, within: q.within, n: q.n, beat: q.beat })), get P() { return P; }, V, T, files, toast, busy, placeImported, el, dialog, confirmDialog, textInput, spb: () => spb(), save, dirty };
 })();
 window.Greddle = App;
