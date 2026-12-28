@@ -16,13 +16,13 @@
       <div id="corner"><button id="zoomBtn" aria-label="Zoom menu"><svg viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg></button><span class="grow"></span>
         <b id="bpmLabel">96 BPM</b><span id="measLabel">4/4</span></div>
       <div id="rHead" class="head rec">
-        <button class="num" id="rNum" aria-label="Recording track">R<small>Rec track</small></button>
+        <button class="num" id="rNum" aria-label="Open Select recording">R<small>select</small></button>
         <button class="ms" id="rMs" aria-label="Recording track mute or solo">–</button>
         <button class="dd" id="rDrop" aria-label="Recording track dropdown"><svg viewBox="0 0 12 12"><path d="M2 4l4 4 4-4"/></svg></button>
       </div>
       <div id="headWrap"><div id="heads"></div></div>
     </div>
-    <div id="right"><canvas id="cv"></canvas><div id="inMeter" class="hidden" aria-hidden="true"><div id="inFill"></div></div><div id="inClip" class="hidden" aria-label="The input clipped">IN</div><button id="rPlace" class="hidden" aria-label="Place this take on a new track"><svg viewBox="0 0 18 18"><path d="M9 3v10M4.5 8.5L9 13l4.5-4.5M4 15.5h10"/></svg></button></div>
+    <div id="right"><canvas id="cv"></canvas><div id="inMeter" class="hidden" aria-hidden="true"><div id="inFill"></div></div><div id="inClip" class="hidden" aria-label="The input clipped">IN</div><button id="rPlace" class="hidden" aria-label="Place"><svg viewBox="0 0 18 18"><path d="M2 4.5h14M2 13.5h14" opacity=".45"/><path d="M2 9h7M7 6.5L9.5 9 7 11.5"/><rect x="10.5" y="6.8" width="6" height="4.4" rx="1.2" fill="currentColor" stroke="none"/></svg></button></div>
     <div id="dropLine" class="hidden" aria-hidden="true"></div>
     <div id="scrollInd" aria-hidden="true"><div id="scrollThumb"></div></div>
   </div>
@@ -46,21 +46,19 @@
   <div id="menu" class="screen hidden" role="dialog" aria-modal="true">
     <div class="mtop"><button class="back" data-close="menu" aria-label="Close menu">‹</button><h1>Menu</h1><span class="ver" id="verLabel"></span></div>
     <div class="mgrid">
-      <section><h2>Song</h2>
-        <div class="row"><span>Tempo</span><span id="mTempo"></span></div>
+      <section><h2>Song <span class="sub" id="mTempo"></span></h2>
         <label class="row"><span>Measure</span><select id="mMeas"></select></label>
         <label class="row"><span>Grid</span>
           <select id="mGrid">
             <option value="flex">Flexible</option><option value="4">1 bar</option><option value="1">1 beat</option><option value="0.5">1/2 beat</option><option value="0.25">1/4 beat</option>
           </select></label>
-        <p class="note">Flexible: bar or beat, finer as you zoom in.</p>
+        <div class="sl"><span>Master</span><input type="range" id="mMaster" min="0" max="1" step="0.001" value="0.75"><button class="val tap" id="mMasterVal">0.0 dB</button></div>
+        <label class="sl"><span>Metronome</span><input type="range" id="mClickVol" min="0" max="1.5" step="0.01" value="0.6"></label>
         <button id="mBars">Insert or remove bars…</button>
         <button id="mAudio">Audio settings…</button>
         <button id="mGroup">Group soloed tracks</button>
-        <button id="mExport">Export audio…</button>
+        <button id="mExport"><svg viewBox="0 0 18 18" class="pl"><path d="M9 12V3M5 7l4-4 4 4M3 11v4h12v-4"/></svg> Export audio…</button>
         <button id="mClean">Delete unused audio files…</button>
-        <div class="sl"><span>Master</span><input type="range" id="mMaster" min="0" max="1" step="0.001" value="0.75"><button class="val tap" id="mMasterVal">0.0 dB</button></div>
-        <label class="sl"><span>Metronome</span><input type="range" id="mClickVol" min="0" max="1.5" step="0.01" value="0.6"></label>
       </section>
       <section><h2>Import</h2>
         <button id="mImpMarker">Import at marker</button>

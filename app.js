@@ -1,6 +1,6 @@
 // Greddle - arrangement screen, transport, projects, tags, quick import.
 'use strict';
-const VERSION = 'v0.6';
+const VERSION = 'v0.6.1';
 const $ = id => document.getElementById(id);
 const COLORS = ['#7fd4e0', '#c3adff', '#ffad73', '#9be39b', '#ff8a80', '#f2c94c', '#f28ad0', '#a0b4ff'];
 const DEFAULT_COLOR = '#b8aec0';
@@ -16,6 +16,8 @@ const App = (() => {
   // ---------- helpers ----------
   const tagOf = t => P.tags.find(x => x.id === t.tag) || null;
   const REC_COLOR = '#ff8a80';
+  const PLACE_ICON = '<svg viewBox="0 0 18 18" class="pl"><path d="M2 4.5h14M2 13.5h14" opacity=".45"/><path d="M2 9h7M7 6.5L9.5 9 7 11.5"/><rect x="10.5" y="6.8" width="6" height="4.4" rx="1.2" fill="currentColor" stroke="none"/></svg>';
+  const EXPORT_ICON = '<svg viewBox="0 0 18 18" class="pl"><path d="M9 12V3M5 7l4-4 4 4M3 11v4h12v-4"/></svg>';
   const colorOf = t => t.id === 'R' ? REC_COLOR : (tagOf(t) || { color: DEFAULT_COLOR }).color;
   // T01…T99, then TAA, TAB… (same for L, G and R)
   const numStr = n => n <= 99 ? String(n).padStart(2, '0') : String.fromCharCode(65 + Math.floor((n - 100) / 26) % 26) + String.fromCharCode(65 + (n - 100) % 26);
@@ -49,7 +51,7 @@ const App = (() => {
   // ---------- project ----------
   function newProjectData(name, bpm, bpb, rate) {
     return { id: Media.uid('p'), name, bpm, bpb, rate, created: Date.now(), modified: Date.now(), tracks: [], tags: [], songStart: 0, marker: 0,
-      loop: { on: false, start: 0, end: bpb * 4 }, sel: null, grid: 'flex', nextTrack: 1, nums: { T: 1, L: 1, G: 1 }, nextClip: 1, view: null, recordings: [], nextRec: 1, rec: { shown: null, ms: '' } };
+      loop: { on: false, start: 0, end: bpb * 4 }, sel: null, grid: 'flex', nextTrack: 1, nums: { T: 1, L: 1, G: 1 }, nextClip: 1, view: null, recordings: [], nextRec: 1, rec: { shown: null, ms: '' }, imports: [] };
   }
   async function openProject(p) {
     halt(); T.paused = false;
@@ -64,6 +66,16 @@ const App = (() => {
     if (!P.rec) P.rec = { shown: null, ms: '' };
     if (!P.nums) P.nums = { T: P.nextTrack || 1, L: 1, G: 1 };
     for (const r of P.recordings) if (!files.has(r.file)) { const f = await DB.getFile(r.file); if (f) files.set(r.file, f); }
+    if (!P.nums.I) P.nums.I = 1;
+    P.recordings.forEach(r => { delete r.archived; }); // folders now: Active (used), Archive (not used), Trash
+    if (!P.imports) {
+      // older projects: every imported file a clip uses becomes an entry in the Imports list
+      P.imports = [];
+      const seen = new Set(), walk = t => { t.clips.forEach(c => seen.add(c.file)); (t.fused || []).forEach(walk); };
+      P.tracks.forEach(walk);
+      for (const id of seen) { const f = files.get(id) || await DB.getFile(id); if (f && f.source === 'import') { files.set(id, f); P.imports.push({ id: Media.uid('i'), kind: 'I', num: P.nums.I++, file: id, name: f.name, tag: null, vol: 1, created: f.created || Date.now(), derived: [] }); } }
+    }
+    for (const im of P.imports) if (!files.has(im.file)) { const f = await DB.getFile(im.file); if (f) files.set(im.file, f); }
     await Rec.recover(P);
     if (P.view) Object.assign(V, P.view);
     selClip = null; selTrack = null; undoS.length = 0; redoS.length = 0; updateUndo();
@@ -89,6 +101,15 @@ const App = (() => {
   const nextNum = k => P.nums[k]++;
   function addClip(t, fileId, start, len, offset = 0) { const c = { id: P.nextClip++, file: fileId, start, len, offset, gain: 1, env: null, mute: false }; t.clips.push(c); t.clips.sort(byStart); return c; }
   const byStart = (a, b) => a.start - b.start;
+  // ---------- folders: Active = used by a clip, Archive = not used, Trash = deleted for good after 7 days ----------
+  function usedSet() { const u = new Set(), walk = t => { t.clips.forEach(c => u.add(c.file)); (t.fused || []).forEach(walk); }; P.tracks.forEach(walk); return u; }
+  const itemFiles = it => [it.file, ...(it.derived || [])];
+  const isUsed = (it, u = usedSet()) => itemFiles(it).some(f => u.has(f));
+  const folderOf = (it, u) => it.trashed ? 'trash' : isUsed(it, u) ? 'active' : 'archive';
+  // a file made from another one (normalize, warp, align, join, advanced import) still counts for the original
+  function derive(oldId, newId) { for (const it of [...P.recordings, ...(P.imports || [])]) if (itemFiles(it).includes(oldId)) { (it.derived = it.derived || []).push(newId); return; } }
+  function usersOf(it) { const fs = new Set(itemFiles(it)), out = []; const walk = (t, top) => { if (t.clips.some(c => fs.has(c.file))) out.push(label(top || t)); (t.fused || []).forEach(x => walk(x, top || t)); }; P.tracks.forEach(t => walk(t, null)); return [...new Set(out)]; }
+  function newImport(f, name, derived) { const im = { id: Media.uid('i'), kind: 'I', num: P.nums.I++, file: f.id, name: name || f.name, tag: null, vol: 1, created: Date.now(), derived: derived || [] }; P.imports.push(im); return im; }
   function songEnd() { let e = 0; for (const t of P.tracks) for (const c of t.clips) e = Math.max(e, c.start + c.len); return e; }
 
   // ---------- demo song (first start) ----------
@@ -123,6 +144,7 @@ const App = (() => {
     const fd = await Media.fromAudioBuffer(drums, 'drums', 'demo');
     const fb = await Media.fromAudioBuffer(notes(bassList, 16, false, 0.7), 'bass line', 'demo');
     const fk = await Media.fromAudioBuffer(notes([[57, 60, 64], [53, 57, 60], [55, 60, 64], [55, 59, 62]].map((c, i) => [i * 4, 4, c.map(hz)]), 16, true, 0.35), 'keys', 'demo');
+    p.nums.I = 1;
     p.tags = [{ id: 'g1', name: 'rhythm', color: COLORS[0] }, { id: 'g2', name: 'bass', color: COLORS[1] }, { id: 'g3', name: 'keys', color: COLORS[2] }];
     const t1 = newTrack('drums', 'g1'); for (let i = 0; i < 8; i++) addClip(t1, fd.id, i * 8, 8);
     const t2 = newTrack('bass line', 'g2'); for (let i = 0; i < 4; i++) addClip(t2, fb.id, i * 16, 16);
@@ -196,7 +218,7 @@ const App = (() => {
     Engine.setTrack(t.id, audible ? gain : 0, t.pan);
   }
   function applyRec() { const r = shownRec(), audible = !AM.on && !recording && r && (recsMode || (P.rec.ms !== 'm' && (!topSolo() || P.rec.ms === 's'))); Engine.setTrack('R', audible ? r.vol ?? 1 : 0, 0); }
-  const applyAll = () => { P.tracks.forEach(applyTrack); applyRec(); };
+  const applyAll = () => { P.tracks.forEach(applyTrack); applyRec(); if (preview) Engine.setTrack('P', preview.vol, 0); };
   // the recording track: shows (and plays) one recording, by default the newest
   const shownRec = () => P && P.recordings.find(r => r.id === P.rec.shown && r.status !== 'recording') || null;
   const recLoopLen = r => r.loop ? r.loop.len : r.len;
@@ -208,7 +230,8 @@ const App = (() => {
     if (!recT || recT.clips[0].id !== c.id || recT.clips[0].start !== c.start) recT = { id: 'R', name: 'R', ms: P.rec.ms, clips: [c] };
     return recT;
   }
-  const playTracks = () => { const r = recTrack(); return r ? [...P.tracks, r] : P.tracks; };
+  let preview = null; // the Imports list plays one file on its own: no song, no metronome
+  const playTracks = () => { if (preview) return [preview]; const r = recTrack(); return r ? [...P.tracks, r] : P.tracks; };
 
   // ---------- transport: schedules a little ahead, loads audio pieces just in time ----------
   const T = { playing: false, paused: false, pos: 0, passes: [], sources: [], tick: 0 };
@@ -268,7 +291,7 @@ const App = (() => {
       if (late > 0) { when += late; off += late; dur -= late; fadeIn = 0; }
       if (dur > 0.002) track(Engine.playSlice(buf, p.t.id, when, off, dur, fadeIn, fadeOut, volPoints(p.c, p.beat + (when - tAt(pass, p.beat)) / s, when, dur)));
     }
-    for (let k = Math.ceil(a - 1e-9); k < b; k++) track(Engine.click(tAt(pass, k), k % P.bpb === 0));
+    if (!preview) for (let k = Math.ceil(a - 1e-9); k < b; k++) track(Engine.click(tAt(pass, k), k % P.bpb === 0));
     return b;
   }
   function track(src) { if (!src) return; T.sources.push(src); src.onended = () => { const i = T.sources.indexOf(src); if (i >= 0) T.sources.splice(i, 1); }; }
@@ -498,6 +521,19 @@ const App = (() => {
     const mx = beatToX(P.marker);
     g.fillStyle = '#f2edf4'; g.beginPath(); g.moveTo(mx - 7, RULER_H); g.lineTo(mx + 7, RULER_H); g.lineTo(mx, RULER_H - 10); g.closePath(); g.fill();
     g.strokeStyle = '#3b3042'; g.beginPath(); g.moveTo(0, RULER_H - .5); g.lineTo(W, RULER_H - .5); g.stroke();
+    drawCounter(g, W, T.playing ? currentBeat() : T.paused ? T.pos : startPoint(), true);
+  }
+  // the counter: bars.beats over minutes:seconds. Not tappable. Playhead while playing, marker when stopped.
+  const timeFmt = sec => { sec = Math.max(0, sec); const m = Math.floor(sec / 60), s = sec - m * 60; return m + ':' + (s < 10 ? '0' : '') + s.toFixed(1); };
+  function drawCounter(gc, W, beat, bars, secOverride) {
+    const l1 = bars ? (beat < 0 ? '-' : '') + (Math.floor(Math.abs(beat) / P.bpb) + (beat < 0 ? 0 : 1)) + '.' + (Math.floor(((Math.abs(beat) % P.bpb) + P.bpb) % P.bpb) + 1) : null;
+    const l2 = timeFmt(secOverride != null ? secOverride : beat * spb());
+    gc.font = '700 11px system-ui, sans-serif'; gc.textBaseline = 'top';
+    const w = Math.max(l1 ? gc.measureText(l1).width : 0, gc.measureText(l2).width) + 12, h = l1 ? 30 : 17;
+    gc.fillStyle = 'rgba(16,11,19,.82)'; gc.beginPath(); if (gc.roundRect) gc.roundRect(W - w - 4, 3, w, h, 5); else gc.rect(W - w - 4, 3, w, h); gc.fill();
+    gc.fillStyle = '#f2edf4'; gc.textAlign = 'right';
+    if (l1) { gc.fillText(l1, W - 10, 5); gc.fillStyle = '#ab9fb2'; gc.fillText(l2, W - 10, 18); } else gc.fillText(l2, W - 10, 6);
+    gc.textAlign = 'left';
   }
 
   // ---------- track headers ----------
@@ -505,7 +541,7 @@ const App = (() => {
   function renderHeads() {
     if (!P) return;
     const rm = $('rMs'); rm.className = 'ms' + (P.rec.ms ? ' ' + P.rec.ms : ''); rm.textContent = P.rec.ms === 'm' ? 'M' : P.rec.ms === 's' ? 'S' : '–';
-    const sr = shownRec(); $('rNum').innerHTML = 'R<small>' + (sr ? recName(sr) : 'Rec track') + '</small>';
+    $('rNum').innerHTML = 'R<small>select</small>';
     const box = $('heads'); box.innerHTML = ''; box.style.transform = `translateY(${-V.sy}px)`;
     lanes().forEach(t => {
       const row = el('div', { class: 'head' + (selTrack === t ? ' sel' : '') + (t.group ? ' member' : '') + (t.kind === 'G' ? ' grp' : ''), style: `height:${V.trackH}px` + (t.group ? `;border-left:3px solid ${colorOf(groupOf(t))}` : '') });
@@ -528,9 +564,11 @@ const App = (() => {
     });
     if (AM.on) return;
     const eh = el('div', { class: 'head empty' + (selTrack === 'empty' ? ' sel' : ''), style: `height:${V.trackH}px` });
-    const en = el('button', { class: 'num', html: 'T–<small>empty</small>' });
+    const fb = el('button', { class: 'lbtn', 'aria-label': 'Open the Imports list', html: '<svg viewBox="0 0 18 18"><path d="M2 5h5l1.5 2H16v7.5H2z"/></svg>' });
+    fb.onclick = () => Recs.open('imp');
+    const en = el('button', { class: 'num', html: '<small style="margin-top:0">empty</small>' });
     en.onclick = () => { selTrack = selTrack === 'empty' ? null : 'empty'; selClip = null; renderHeads(); draw(); };
-    eh.append(en); box.append(eh);
+    eh.append(fb, en); box.append(eh);
   }
 
   // ---------- popups ----------
@@ -568,7 +606,7 @@ const App = (() => {
     pen.onclick = () => { closePop(); renameTagDialog(t); };
     head.append(pen);
     pop.append(head,
-      fader('Volume', t.vol, v => { t.vol = v; applyTrack(t); dirty(); }, remember),
+      fader('Vol', t.vol, v => { t.vol = v; applyTrack(t); dirty(); }, remember),
       slider('Pan', -1, 1, 0.05, t.pan, panFmt, v => { t.pan = v; applyTrack(t); dirty(); }, 0, remember));
     // loop track: which take, or lay all takes out
     if (t.loop) {
@@ -588,8 +626,15 @@ const App = (() => {
     const del = el('button', { text: 'Delete track' });
     del.onclick = () => {
       if (!armed) { armed = true; del.textContent = 'Tap again to delete ' + label(t); del.classList.add('danger'); return; }
+      const before = usedSet();
       remember(); P.tracks = P.tracks.filter(x => x !== t); closePop(); applyAll(); renderHeads(); restartIfPlaying(); draw(); dirty();
-      toast(label(t) + ' deleted. The audio stays stored.');
+      const after = usedSet(), freed = [...P.recordings, ...P.imports].filter(it => !it.trashed && isUsed(it, before) && !isUsed(it, after));
+      if (!freed.length) { toast(label(t) + ' deleted'); return; }
+      dialog((d, close) => {
+        const keep = el('button', { class: 'primary', text: 'Keep in Archive' }); keep.onclick = () => { close(); toast(label(t) + ' deleted. ' + freed.map(label).join(', ') + ' stay' + (freed.length === 1 ? 's' : '') + ' in the Archive.'); };
+        const tr = el('button', { class: 'danger', text: 'Move to trash' }); tr.onclick = () => { close(); freed.forEach(it => trashItem(it, true)); toast(`${label(t)} deleted. ${freed.map(label).join(', ')} moved to the trash (deleted for good after 7 days).`); };
+        d.append(el('h3', { text: label(t) + ' deleted' }), el('p', { class: 'note', style: 'font-size:14px', text: `${freed.map(it => it.kind === 'R' ? recName(it) : label(it) + ' · ' + it.name).join(', ')} ${freed.length === 1 ? 'is' : 'are'} not used on any track anymore. Keep ${freed.length === 1 ? 'it' : 'them'} in the Archive, or move ${freed.length === 1 ? 'it' : 'them'} to the trash?` }), el('div', { class: 'btnrow' }, tr, keep));
+      });
     };
     pop.append(del);
     const rr = row.getBoundingClientRect();
@@ -830,8 +875,10 @@ const App = (() => {
   function doPinch() {
     const [p1, p2] = [...pts.values()]; if (!p2) return;
     const dx = Math.abs(p1.x - p2.x), dy = Math.abs(p1.y - p2.y);
-    if (gest.dx0 > 40) setZoom(gest.ppb0 * dx / gest.dx0, gest.beat, gest.midx);
-    if (gest.dy0 > 40) { V.trackH = Math.round(Math.min(maxTrackH(), Math.max(minTrackH(), gest.th0 * dy / gest.dy0))); V.sy = gest.row * V.trackH - (gest.midy - lanesTop()); clampScroll(); renderHeads(); }
+    // a pinch zooms one way only: the direction the fingers move most at the start decides
+    if (!gest.axis) { const mx = Math.abs(dx - gest.dx0), my = Math.abs(dy - gest.dy0); if (Math.max(mx, my) < 12) return; gest.axis = mx >= my ? 'x' : 'y'; }
+    if (gest.axis === 'x' && gest.dx0 > 40) setZoom(gest.ppb0 * dx / gest.dx0, gest.beat, gest.midx);
+    if (gest.axis === 'y' && gest.dy0 > 40) { V.trackH = Math.round(Math.min(maxTrackH(), Math.max(minTrackH(), gest.th0 * dy / gest.dy0))); V.sy = gest.row * V.trackH - (gest.midy - lanesTop()); clampScroll(); renderHeads(); }
     draw();
   }
   cv.addEventListener('wheel', e => {
@@ -943,11 +990,14 @@ const App = (() => {
 
   // ---------- undo / redo (within this session) ----------
   const undoS = [], redoS = [];
-  const snapshot = () => JSON.stringify({ tracks: P.tracks, tags: P.tags, nums: P.nums, loop: P.loop, songStart: P.songStart });
+  const snapshot = () => JSON.stringify({ tracks: P.tracks, tags: P.tags, nums: P.nums, loop: P.loop, songStart: P.songStart, items: [...P.recordings, ...P.imports].map(r => [r.id, r.start, r.trashed || 0]) });
   function remember() { if (!P) return; undoS.push(snapshot()); if (undoS.length > 80) undoS.shift(); redoS.length = 0; updateUndo(); }
   function updateUndo() { $('bUndo').classList.toggle('soon', !undoS.length); $('bRedo').classList.toggle('soon', !redoS.length); }
   async function restore(str) {
-    Object.assign(P, JSON.parse(str));
+    const o = JSON.parse(str), items = o.items || []; delete o.items;
+    Object.assign(P, o);
+    for (const [id, st, tr] of items) { const r = [...P.recordings, ...P.imports].find(x => x.id === id); if (r) { if (r.kind === 'R') r.start = st; if (tr) r.trashed = tr; else delete r.trashed; } }
+    recT = null;
     for (const t of P.tracks) for (const c of t.clips) if (!files.has(c.file)) { const f = await DB.getFile(c.file); if (f) files.set(f.id, f); }
     selClip = null; selTrack = null; closePop(); afterEdit(); updateUndo();
   }
@@ -1018,7 +1068,7 @@ const App = (() => {
       const buf = await renderRange(list, x, y);
       const f = await Media.fromAudioBuffer(buf, t.name + ' (joined)', 'bounce');
       files.set(f.id, f);
-      remember(); clearRegion(t, x, y); addClip(t, f.id, x, y - x);
+      remember(); list.forEach(c => derive(c.file, f.id)); clearRegion(t, x, y); addClip(t, f.id, x, y - x);
       busy(false); afterEdit(); toast(`${list.length} clips joined into one`);
     } catch (e) { busy(false); toast('Join failed: ' + e.message); }
   }
@@ -1241,7 +1291,7 @@ const App = (() => {
     const pen = el('button', { class: 'pen', 'aria-label': 'Rename and tag', html: PEN });
     pen.onclick = () => { closePop(); renameTagDialog(g); };
     pop.append(el('div', { class: 'thead' }, el('span', { class: 'tn', style: `color:${colorOf(g)}`, text: `${label(g)} · ${g.name} · ${membersOf(g).length} tracks` }), pen),
-      fader('Volume', g.vol, v => { g.vol = v; applyTrack(g); dirty(); }, remember));
+      fader('Vol', g.vol, v => { g.vol = v; applyTrack(g); dirty(); }, remember));
     const b = (txt, fn) => { const e = el('button', { text: txt }); e.onclick = () => { if (performance.now() - popAt > 350) { closePop(); fn(); } }; return e; };
     pop.append(el('div', { class: 'grid2' },
       b(g.open ? 'Hide tracks' : 'Show tracks', () => { g.open = !g.open; afterEdit(); }),
@@ -1273,8 +1323,8 @@ const App = (() => {
       P.tags.forEach(t => tg.append(el('option', { value: t.id, text: t.name })));
       tg.append(el('option', { value: '+', text: '+ New tag…' }));
       tg.value = r.tag || '';
-      tg.onchange = () => { if (tg.value === '+') { closePop(); newTagDialog(tag => { if (tag) r.tag = tag.id; renderHeads(); draw(); dirty(); }); return; } r.tag = tg.value || null; renderHeads(); draw(); dirty(); };
-      pop.append(el('div', { class: 'row', style: 'gap:6px' }, nm, tg), fader('Volume', r.vol ?? 1, v => { r.vol = v; applyRec(); dirty(); }));
+      tg.onchange = () => { if (tg.value === '+') { closePop(); newTagDialog(tag => { if (tag) r.tag = tag.id; renderHeads(); draw(); dirty(); recMenu(x, y); }); return; } r.tag = tg.value || null; renderHeads(); draw(); dirty(); };
+      pop.append(el('div', { class: 'row', style: 'gap:6px' }, nm, tg), fader('Vol', r.vol ?? 1, v => { r.vol = v; applyRec(); dirty(); }));
       if (r.loop) {
         const v = el('b', { style: 'flex:1;text-align:center', text: `take ${r.loop.take + 1} of ${r.loop.n}` });
         const step = d => { r.loop.take = Math.max(0, Math.min(r.loop.n - 1, r.loop.take + d)); v.textContent = `take ${r.loop.take + 1} of ${r.loop.n}`; recT = null; renderHeads(); draw(); dirty(); restartIfPlaying(); };
@@ -1282,14 +1332,21 @@ const App = (() => {
         pop.append(el('div', { class: 'row' }, el('span', { class: 'lbl', text: 'Take' }), mk('−', -1), v, mk('+', 1)));
       }
     }
-    pop.append(b('Select recording…', P.recordings.length > 0, () => Recs.open()));
+    if (r) {
+      const pl = el('button', { html: PLACE_ICON + ' Place' }); pl.onclick = () => { if (performance.now() - popAt > 350) { closePop(); placeRec(r); } };
+      pop.append(el('div', { class: 'grid2' }, pl, b('Archive', true, () => { P.rec.shown = null; recT = null; applyAll(); renderHeads(); draw(); dirty(); toast(`${recName(r)} is in the Archive. Find it with R select → Folder: Archive.`); })));
+    }
     showPop(x, y, 330);
   }
-  function trashRec(r) {
-    r.trashed = Date.now();
-    if (P.rec.shown === r.id) { const n = P.recordings.filter(x => !x.archived && !x.trashed && x.status !== 'recording').sort((a, b) => b.created - a.created)[0]; P.rec.shown = n ? n.id : null; }
+  function trashRec(r) { trashItem(r); }
+  // to the trash: deleted for good after 7 days, unless restored (R select or the Imports list → Folder: Trash)
+  function trashItem(it, quiet) {
+    if (isUsed(it)) { toast(`${label(it)} is used on a track, so it can't go to the trash`); return; }
+    remember();
+    it.trashed = Date.now();
+    if (it.kind === 'R' && P.rec.shown === it.id) P.rec.shown = null;
     recT = null; applyAll(); renderHeads(); draw(); dirty();
-    toast(`${label(r)} moved to the trash. Restore it within 7 days from Select recording → Tag → show archived.`);
+    if (!quiet) toast(`${label(it)} moved to the trash. Deleted for good after 7 days; restore it from Folder: Trash.`);
   }
   // put (part of) a recording's take onto a new track, at the time it was recorded
   function placeRec(r, sel) {
@@ -1301,7 +1358,7 @@ const App = (() => {
     const f = files.get(r.file);
     const t = newTrack(r.name || label(r), r.tag);
     P.tracks.splice(P.tracks.indexOf(t), 1); P.tracks.unshift(t); // recordings land on top, right under R
-    t.ms = P.rec.ms;
+    t.ms = P.rec.ms; t.vol = r.vol ?? 1;
     if (r.loop && !sel) { P.nums.T--; t.kind = 'L'; t.num = nextNum('L'); t.loop = { rec: r.id, n: r.loop.n, take: r.loop.take, len: r.loop.len, start: r.start, offset0: r.offset }; }
     t.clips.push({ ...c, id: P.nextClip++, start: a, len: b - a, offset: c.offset + (a - c.start) * spb() });
     afterEdit(); toast(`${label(r)} placed on ${label(t)}`);
@@ -1348,6 +1405,8 @@ const App = (() => {
       if (mode === 'insert') { splitAt(t, X); t.clips.forEach(c => { if (c.start >= X - 1e-6) c.start += dl; }); }
       else { clearRegion(t, X, X + dl); t.clips.forEach(c => { if (c.start >= X + dl - 1e-6) c.start -= dl; }); }
     }
+    for (const r of P.recordings) r.start = mv(r.start); // recordings move by their start, never cut
+    recT = null;
     P.songStart = mv(P.songStart); P.marker = mv(P.marker);
     const ls = mv(P.loop.start), le = mv(P.loop.end); P.loop.start = ls; P.loop.end = le > ls ? le : ls + P.bpb;
     P.sel = null; selClip = null;
@@ -1391,7 +1450,8 @@ const App = (() => {
         const f = await Media.importFile(file, p => { $('busyText').textContent = `Importing ${file.name}… ${Math.round(p * 100)}%`; });
         files.set(f.id, f);
         const beats = Math.max(1, Math.round((f.length / f.rate) / spb()));
-        const t = newTrack(f.name, null);
+        const im = newImport(f);
+        const t = newTrack(im.name, null);
         addClip(t, f.id, at, beats);
         n++;
       } catch (err) { toast(`Could not read ${file.name}: ${err.message}`); }
@@ -1402,13 +1462,27 @@ const App = (() => {
     if (n) toast(`${n} file${n > 1 ? 's' : ''} imported at ${importAt === 'start' ? 'the song start' : 'the marker'}`);
   }
   // called by the advanced import screen when it has made its bounce
-  function placeImported(f, beats, at) {
+  // origId: the untouched original kept for the Imports list; imp: the entry it came from (Place advanced)
+  function placeImported(f, beats, at, origId, imp) {
     remember();
     files.set(f.id, f);
-    const t = newTrack(f.name, null);
+    if (imp) (imp.derived = imp.derived || []).push(f.id);
+    else if (origId) { files.set(origId.id, origId); imp = newImport(origId, origId.name, [f.id]); }
+    const t = newTrack(imp ? imp.name : f.name, imp ? imp.tag : null);
+    if (imp) t.vol = imp.vol ?? 1;
     addClip(t, f.id, at === 'start' ? P.songStart : P.marker, beats);
     renderHeads(); draw(); dirty();
-    toast(`Imported onto ${label(t)}`);
+    toast(`${imp ? label(imp) + ' placed' : 'Imported'} on ${label(t)}`);
+    return t;
+  }
+  // from the Imports list: a new track at the bottom, at the marker or the song start, with the entry's vol
+  function placeImport(imp, at) {
+    const f = files.get(imp.file); if (!f) { toast('That file is missing'); return; }
+    remember();
+    const t = newTrack(imp.name, imp.tag); t.vol = imp.vol ?? 1;
+    addClip(t, f.id, at === 'start' ? P.songStart : P.marker, Math.max(1, Math.round((f.length / f.rate) / spb())));
+    afterEdit(); toast(`${label(imp)} placed on ${label(t)}`);
+    return t;
   }
 
   // ---------- projects screen ----------
@@ -1505,7 +1579,7 @@ const App = (() => {
   $('bRedo').onclick = redo;
   $('mBars').onclick = () => { $('menu').classList.add('hidden'); barsDialog(); };
   $('rDrop').onclick = () => { const r = $('rDrop').getBoundingClientRect(); recMenu(r.right + 4, r.top); };
-  $('rNum').onclick = () => {};
+  $('rNum').onclick = () => Recs.open('rec');
   $('rPlace').onclick = () => { const r = shownRec(); if (r && !Rec.live()) placeRec(r); };
   $('mGroup').onclick = () => { $('menu').classList.add('hidden'); groupSoloed(); };
   $('mAudio').onclick = () => { $('menu').classList.add('hidden'); Rec.settings(); };
@@ -1586,7 +1660,7 @@ const App = (() => {
   }
   start().catch(e => { busy(false); toast('Start failed: ' + e.message); console.error(e); });
 
-  return { renderRange, heardInMix, songEnd, selected: () => ({ clip: selClip, track: selTrack }), arrangeMode, AM, lanes, membersOf, groupOf, numStr, setRecsMode: on => { recsMode = on; applyAll(); }, audioRestart, trashRec, toggleClick: () => $('bClick').onclick(), clickOn: () => clickOn, pause: () => pause(), tagOf, recClip, shownRec, recName, recLoopLen, placeRec, applyAll, play, stop, halt, currentBeat, snap, startPoint, setRecording: on => { recording = on; recT = null; applyAll(); }, setSongGain: v => { songGain = v; applyAll(); }, draw: () => draw(), renderHeads: () => renderHeads(), updateBar: () => updateBar(), loop: () => loop(), renameTagDialog, REC_COLOR, newTrack,
+  return { setPreview: t => { preview = t; applyAll(); }, usedSet, isUsed, folderOf, usersOf, derive, newImport, placeImport, trashItem, newTagDialog, PLACE_ICON, EXPORT_ICON, timeFmt, drawCounter, renderRange, heardInMix, songEnd, selected: () => ({ clip: selClip, track: selTrack }), arrangeMode, AM, lanes, membersOf, groupOf, numStr, setRecsMode: on => { recsMode = on; applyAll(); }, audioRestart, trashRec, toggleClick: () => $('bClick').onclick(), clickOn: () => clickOn, pause: () => pause(), tagOf, recClip, shownRec, recName, recLoopLen, placeRec, applyAll, play, stop, halt, currentBeat, snap, startPoint, setRecording: on => { recording = on; recT = null; applyAll(); }, setSongGain: v => { songGain = v; applyAll(); }, draw: () => draw(), renderHeads: () => renderHeads(), updateBar: () => updateBar(), loop: () => loop(), renameTagDialog, REC_COLOR, newTrack,
     remember, afterEdit, renderClip, clearRegion, envSlice, envAt, fader, volPos, fromPos, dbFmt, label, colorOf, repeatBtn, segBtns, gridMenu, gridName, barsTxt, _pieces: (a, b) => pieces(a, b).map(q => ({ t: q.t.name, i: q.i, within: q.within, n: q.n, beat: q.beat })), get P() { return P; }, V, T, files, toast, busy, placeImported, el, dialog, confirmDialog, textInput, spb: () => spb(), save, dirty };
 })();
 window.Greddle = App;

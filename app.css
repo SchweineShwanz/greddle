@@ -185,3 +185,22 @@ body.arranging #bar #bArr span::after{content:''}
 .head.asel{background:#2a3a3e}
 .head.dragging{opacity:.4}
 #dropLine{position:absolute;left:0;right:14px;height:3px;background:#7fd4e0;z-index:3;pointer-events:none}
+/* v0.6.1: R select button, folder button on the empty track, list switch, icons */
+#rNum{flex:none;width:48px;height:38px;border-radius:9px;border:1px solid #7a8aa6;background:#2c3446;color:#dfe7f5;align-items:center;justify-content:center;font-size:15px;font-weight:800;line-height:1;padding:0}
+#rNum small{font-size:9px;color:#b4c0d6;margin-top:2px}
+#rHead{gap:4px}
+#rHead::after{content:'';order:1;flex:1}
+#rMs,#rDrop{order:2}
+.head .lbtn{flex:none;width:48px;height:38px;border-radius:9px;border:1px solid #7a8aa6;background:#2c3446;color:#dfe7f5;display:grid;place-items:center;padding:0;margin-right:4px}
+.head .lbtn svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linejoin:round}
+svg.pl{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;vertical-align:-3px}
+#recs .ib.swt{display:inline-flex;align-items:center;gap:6px;white-space:nowrap;border-color:var(--play);background:#1f3236;color:#bfeef4;font-weight:700}
+#recs .ib.place{display:inline-flex;align-items:center;gap:6px;white-space:nowrap;border-color:var(--play)}
+#recs .irow .ib b{font-weight:800}
+#recs .rmenu .grid2 button{display:inline-flex;align-items:center;justify-content:center;gap:6px}
+#pop .grid2 button{display:inline-flex;align-items:center;justify-content:center;gap:6px}
+.mgrid h2 .sub{font-size:12px;color:#8a7e91;font-weight:500;margin-left:6px}
+#mExport{display:inline-flex;align-items:center;gap:6px}
+#recs .irow .ib{display:inline-flex;align-items:center;justify-content:center;gap:6px;white-space:nowrap}
+#recs .irow .ib svg.pl{width:16px;height:16px}
+#recs .rhead.sel.imp{background:#1f3236}

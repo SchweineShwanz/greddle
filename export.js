@@ -173,6 +173,7 @@ const Export = (() => {
       const walk = t => { t.clips.forEach(c => used.add(c.file)); (t.fused || []).forEach(walk); };
       q.tracks.forEach(walk);
       (q.recordings || []).forEach(r => used.add(r.file));
+      (q.imports || []).forEach(r => used.add(r.file)); // the Imports list keeps its originals
     };
     all.filter(q => !cur || q.id !== cur.id).forEach(add);
     if (cur) add(cur);
@@ -192,10 +193,25 @@ const Export = (() => {
       del.onclick = async () => { close(); App.busy(true, 'Deleting…'); for (const f of unused) { await DB.deleteFile(f); App.files.delete(f.id); } App.busy(false); App.toast(`${unused.length} unused file${unused.length > 1 ? 's' : ''} deleted (${total.toFixed(1)} MB)`); };
       const c = el('button', { text: 'Cancel' }); c.onclick = close;
       d.append(el('h3', { text: 'Delete unused audio files' }),
-        el('p', { class: 'note', style: 'font-size:14px', text: `${unused.length === 1 ? "This file is" : "These " + unused.length + " files are"} used by no clip, recording or fused original in any project (${total.toFixed(1)} MB). Leftovers from undone imports, old warps or bounces. They can't be brought back.` }),
+        el('p', { class: 'note', style: 'font-size:14px', text: `${unused.length === 1 ? "This file is" : "These " + unused.length + " files are"} used by no clip, recording, import or fused original in any project (${total.toFixed(1)} MB). Leftovers from undone imports, old warps or bounces. They can't be brought back.` }),
         list, el('div', { class: 'btnrow' }, c, del));
     });
   }
 
-  return { open, cleanup, usedFiles };
+  // one stored file, raw, as WAV (from Select recording or the Imports list), in the last export format
+  async function exportFile(fileId, name) {
+    const p = P(), f = App.files.get(fileId); if (!f) { App.toast('That file is missing'); return; }
+    if (!cfg.rate) cfg.rate = p.rate;
+    App.busy(true, 'Exporting ' + name + '…');
+    try {
+      const buf = await Media.readRange(f, 0, f.length);
+      let chs = []; for (let c = 0; c < buf.numberOfChannels; c++) chs.push(buf.getChannelData(c));
+      if (buf.sampleRate !== cfg.rate) chs = await resample(chs, buf.sampleRate, cfg.rate);
+      download(new Blob([wav(chs, cfg.rate, cfg.bits)], { type: 'audio/wav' }), `${safe(p.name)} ${stamp()} ${safe(name)}.wav`);
+      App.busy(false);
+      App.toast(`Exported to your Downloads (${cfg.bits} bit, ${cfg.rate / 1000} kHz, as set in Export audio)`);
+    } catch (e) { App.busy(false); App.toast('Export failed: ' + e.message); }
+  }
+
+  return { open, cleanup, usedFiles, exportFile };
 })();

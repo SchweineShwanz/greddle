@@ -285,7 +285,7 @@ const EditClip = (() => {
       for (let c = 0; c < raw.numberOfChannels; c++) { const d = raw.getChannelData(c); for (let i = 0; i < d.length; i++) d[i] *= k; }
       const nm = nameOf().replace(/ \((aligned|warped|normalized)\)$/, '');
       const nf = await Media.fromAudioBuffer(raw, nm + ' (normalized)', 'bounce');
-      App.files.set(nf.id, nf);
+      App.files.set(nf.id, nf); App.derive(w.file, nf.id);
       Object.assign(w, { file: nf.id, offset: 0 }); E.f = nf;
       App.busy(false); changed();
       App.toast(`Normalized: ${App.dbFmt(k)} into a new file. Tap Done to keep it.`);
@@ -330,7 +330,7 @@ const EditClip = (() => {
       App.busy(true, 'Saving…');
       try {
         const nf = await Media.fromAudioBuffer(result, nm.replace(/ \((aligned|warped)\)$/, '') + ' (aligned)', 'bounce');
-        App.files.set(nf.id, nf);
+        App.files.set(nf.id, nf); App.derive(w.file, nf.id);
         const ratio = N / w.len;
         w.env = w.env ? w.env.map(([x, v]) => [x * ratio, v]) : null;
         Object.assign(w, { file: nf.id, offset: 0, len: N }); E.f = nf;
@@ -511,7 +511,7 @@ const EditClip = (() => {
       $('busyText').textContent = 'Saving…';
       const nm = nameOf().replace(/ \((aligned|warped)\)$/, '');
       const nf = await Media.fromAudioBuffer(r.buf, nm + ' (warped)', 'bounce');
-      App.files.set(nf.id, nf);
+      App.files.set(nf.id, nf); App.derive(E.w.file, nf.id);
       const w = E.w, ratio = Wp.tab === 'Pitch' ? 1 : (outDur() / spb()) / w.len;
       w.env = w.env ? App.envSlice(w.env.map(([x, v]) => [x * ratio, v]), 0, r.beats) : null;
       Object.assign(w, { file: nf.id, offset: 0, len: r.beats }); E.f = nf;

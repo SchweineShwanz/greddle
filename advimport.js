@@ -33,8 +33,18 @@ const AdvImport = (() => {
   }
   // Align: the same fitting screen for a clip that is already in the song
   function openClip(buf, name, init, title, onApply) { start({ buf, name, init, title, onApply }); }
+  // Place advanced… from the Imports list: the stored original, no new copy of it is made
+  async function openStored(imp) {
+    const f = App.files.get(imp.file); if (!f) { App.toast('That file is missing'); return; }
+    App.busy(true, 'Reading ' + imp.name + '…');
+    let buf;
+    try { await Engine.resume(); buf = await Media.readRange(f, 0, f.length); }
+    catch (e) { App.busy(false); App.toast('Could not read ' + imp.name + ': ' + e.message); return; }
+    App.busy(false);
+    start({ buf, name: imp.name, imp });
+  }
   function start(o) {
-    S = { buf: o.buf, orig: o.buf, name: o.name, init: o.init || null, title: o.title, onApply: o.onApply || null, click: false, player: null };
+    S = { buf: o.buf, orig: o.buf, name: o.name, init: o.init || null, title: o.title, onApply: o.onApply || null, imp: o.imp || null, click: false, player: null };
     S.origPeaks = makePeaks(o.buf);
     reset();
     build();
@@ -72,9 +82,9 @@ const AdvImport = (() => {
     const back = el('button', { class: 'back', text: '‹', 'aria-label': 'Back' }); back.onclick = close;
     const rst = el('button', { class: 'c', text: 'Reset' });
     rst.onclick = () => App.confirmDialog('Reset this import?', 'Trim, selection, length, original tempo and channel choice go back to how they were when you opened the file.', 'Reset', () => { stopPlay(); reset(); refresh(); });
-    const atM = el('button', { class: 'c danger', text: S.onApply ? 'Apply' : 'Import at marker' }); atM.onclick = () => doImport(S.onApply ? 'apply' : 'marker');
+    const atM = el('button', { class: 'c danger', text: S.onApply ? 'Apply' : S.imp ? 'Place at marker' : 'Import at marker' }); atM.onclick = () => doImport(S.onApply ? 'apply' : 'marker');
     if (S.onApply) atM.style.cssText = 'background:#c3adff!important;color:#1a1030!important';
-    const atS = el('button', { class: 'c', text: 'Import at start' }); atS.onclick = () => doImport('start');
+    const atS = el('button', { class: 'c', text: S.imp ? 'Place at start' : 'Import at start' }); atS.onclick = () => doImport('start');
     const trim = el('button', { class: 'c', text: 'Trim ▾' }); trim.onclick = () => miniMenu(trim, [['Trim silence at start', () => trimSilence(true, false)], ['Trim silence at end', () => trimSilence(false, true)], ['Trim both', () => trimSilence(true, true)]]);
     top.append(back, el('h1', { text: S.title || `Import · ${S.name} · ${(S.buf.sampleRate / 1000).toFixed(1).replace('.0', '')} kHz` }), trim, rst, atM);
     if (!S.onApply) top.append(atS);
@@ -383,14 +393,14 @@ const AdvImport = (() => {
       if (S.mode === 'Stretch' && (Math.abs(speed() - 1) >= 1e-4 || S.semis)) result = await Engine.renderStretch(sel, speed(), S.semis, outFrames, p => { $('busyText').textContent = `Stretching… ${Math.round(p * 100)}%`; });
       if (at === 'apply') { App.busy(false); const N = S.N, cb = S.onApply; close(); cb(result, N); return; }
       $('busyText').textContent = 'Saving…';
-      await Media.fromAudioBuffer(S.buf, S.name + ' (original)', 'original');
-      const f = await Media.fromAudioBuffer(result, S.name, 'import');
+      const imp = S.imp, orig = imp ? null : await Media.fromAudioBuffer(S.orig, S.name, 'import');
+      const f = await Media.fromAudioBuffer(result, S.name + ' (placed)', 'bounce');
       App.busy(false);
       const N = S.N;
       close();
-      App.placeImported(f, N, at);
+      App.placeImported(f, N, at, orig, imp);
     } catch (e) { App.busy(false); App.toast('Import failed: ' + e.message); }
   }
 
-  return { open, openClip };
+  return { open, openClip, openStored };
 })();

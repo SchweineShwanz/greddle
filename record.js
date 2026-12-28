@@ -46,7 +46,7 @@ const Rec = (() => {
     for (let k = 0; k < beats; k++) Engine.countClick(when - countDur + k * s, k % p.bpb === 0);
     const Lf = Math.round(ms / 1000 * rate), chans = cfg.chans === 'Mono' ? 1 : 2, num = p.nextRec++;
     const w = new Media.Writer(`R${pad2(num)} ${stamp()}`, rate, chans, 'recording');
-    const rec = { id: Media.uid('r'), kind: 'R', num, name: '', tag: null, file: w.f.id, start: startBeat, len: 1, offset: countDur, loop: null, vol: 1, archived: false, created: Date.now(), status: 'recording', lat: ms, input: inp.label };
+    const rec = { id: Media.uid('r'), kind: 'R', num, name: '', tag: null, file: w.f.id, start: startBeat, len: 1, offset: countDur, loop: null, vol: 1, created: Date.now(), status: 'recording', lat: ms, input: inp.label };
     p.recordings.push(rec);
     await App.save();
     const startF = Math.round((when - countDur) * rate) + Lf;
@@ -126,16 +126,20 @@ const Rec = (() => {
   // after a crash or empty battery: keep what was stored
   // trashed recordings go for good after 7 days, unless a clip in any project still uses their audio
   async function purge(p) {
-    const old = p.recordings.filter(r => r.trashed && Date.now() - r.trashed > 7 * 864e5);
+    const old = [...p.recordings, ...(p.imports || [])].filter(r => r.trashed && Date.now() - r.trashed > 7 * 864e5);
     if (!old.length) return;
-    const used = new Set();
+    const used = new Set(), keep = new Set();
     const all = await DB.allProjects();
-    for (const q of [...all.filter(q => q.id !== p.id), p]) q.tracks.forEach(t => t.clips.forEach(c => used.add(c.file)));
+    for (const q of [...all.filter(q => q.id !== p.id), p]) {
+      const walk = t => { t.clips.forEach(c => used.add(c.file)); (t.fused || []).forEach(walk); };
+      q.tracks.forEach(walk);
+      if (q.id !== p.id) [...(q.recordings || []), ...(q.imports || [])].forEach(r => keep.add(r.file));
+    }
     for (const r of old) {
-      if (used.has(r.file)) continue;
-      p.recordings = p.recordings.filter(x => x !== r);
-      if (!all.some(q => q.id !== p.id && (q.recordings || []).some(x => x.file === r.file))) { const f = await DB.getFile(r.file); if (f) await DB.deleteFile(f); }
-      App.files.delete(r.file);
+      const fs = [r.file, ...(r.derived || [])];
+      if (fs.some(f => used.has(f))) { delete r.trashed; continue; } // in use again: back out of the trash
+      if (r.kind === 'R') p.recordings = p.recordings.filter(x => x !== r); else p.imports = p.imports.filter(x => x !== r);
+      for (const id of fs) { if (keep.has(id)) continue; const f = await DB.getFile(id); if (f) await DB.deleteFile(f); App.files.delete(id); }
     }
   }
   async function recover(p) {
