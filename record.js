@@ -287,7 +287,7 @@ const Rec = (() => {
   function diag() {
     const g = Engine.inputGaps(), ctx = Engine.context();
     const last = [...P().recordings].reverse().find(r => r.gaps);
-    return `Diagnostics · input gaps this session: ${g.gaps}${g.gaps ? ` (${Math.round(g.ms)} ms missing)` : ''} · last take: ${last ? `${last.gaps.n} gaps` : '–'} · ${ctx ? Math.round(ctx.sampleRate / 100) / 10 + ' kHz, output delay ' + Math.round(Engine.outLatency() * 1000) + ' ms' : ''}`;
+    return `Diagnostics · playback pieces late this session: ${App.lateCount()} · input gaps this session: ${g.gaps}${g.gaps ? ` (${Math.round(g.ms)} ms missing)` : ''} · last take: ${last ? `${last.gaps.n} gaps` : '–'} · ${ctx ? Math.round(ctx.sampleRate / 100) / 10 + ' kHz, output delay ' + Math.round(Engine.outLatency() * 1000) + ' ms' : ''}`;
   }
   // thin input meter along the left edge of the track field, with its own clip light
   let inRun = false;
