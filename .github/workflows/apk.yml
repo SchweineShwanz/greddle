@@ -1,0 +1,168 @@
+# Greddle: builds the Android app (APK) from the files in this repo, on every upload.
+# The finished APK appears under Releases (right side of the repo page) as "Greddle-0.7.<number>.apk".
+# Needs two repository secrets: GREDDLE_KEYSTORE (the signing key as text) and GREDDLE_KEY_PASSWORD.
+name: Build Greddle APK
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the signing secrets
+        env:
+          KS: ${{ secrets.GREDDLE_KEYSTORE }}
+          PW: ${{ secrets.GREDDLE_KEY_PASSWORD }}
+        run: |
+          if [ -z "$KS" ] || [ -z "$PW" ]; then
+            echo "::error::The secrets GREDDLE_KEYSTORE and GREDDLE_KEY_PASSWORD are missing. Add them under Settings > Secrets and variables > Actions."
+            exit 1
+          fi
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Make the Android project around the web app
+        run: |
+          mkdir -p build/www
+          cp index.html *.js *.css *.png manifest.webmanifest build/www/
+          rm -f build/www/sw.js
+          cd build
+          cat > package.json <<'JSON'
+          {
+            "name": "greddle",
+            "private": true,
+            "version": "0.7.0",
+            "dependencies": {
+              "@capacitor/android": "^7.0.0",
+              "@capacitor/cli": "^7.0.0",
+              "@capacitor/core": "^7.0.0",
+              "@capacitor/filesystem": "^7.0.0"
+            }
+          }
+          JSON
+          cat > capacitor.config.json <<'JSON'
+          {
+            "appId": "io.github.schweineshwanz.greddle",
+            "appName": "Greddle",
+            "webDir": "www",
+            "android": { "webContentsDebuggingEnabled": true }
+          }
+          JSON
+          npm install --no-audit --no-fund
+          npx cap add android
+          npx cap sync android
+
+      - name: Adjust it for Greddle (microphone, landscape, full screen, icon, version)
+        env:
+          RUN: ${{ github.run_number }}
+        run: |
+          pip install --quiet pillow
+          cd build
+          python3 - <<'PY'
+          import os, re, glob, shutil
+          from PIL import Image
+          run = os.environ['RUN']
+          app = 'android/app'
+          # permissions and landscape
+          m = f'{app}/src/main/AndroidManifest.xml'
+          s = open(m).read()
+          perms = ''.join(f'    <uses-permission android:name="android.permission.{p}" />\n' for p in ('RECORD_AUDIO', 'MODIFY_AUDIO_SETTINGS'))
+          if 'RECORD_AUDIO' not in s:
+              s = s.replace('<application', perms + '\n    <application', 1)
+          s = re.sub(r'<activity\b', '<activity android:screenOrientation="sensorLandscape"', s, count=1)
+          open(m, 'w').write(s)
+          # full screen, edge to edge, also past the camera hole
+          ma = glob.glob(f'{app}/src/main/java/**/MainActivity.java', recursive=True)[0]
+          pkg = re.search(r'package\s+([\w.]+);', open(ma).read()).group(1)
+          open(ma, 'w').write(f'''package {pkg};
+
+          import android.os.Build;
+          import android.view.WindowManager;
+          import androidx.core.view.WindowCompat;
+          import androidx.core.view.WindowInsetsCompat;
+          import androidx.core.view.WindowInsetsControllerCompat;
+          import com.getcapacitor.BridgeActivity;
+
+          public class MainActivity extends BridgeActivity {{
+              @Override
+              public void onResume() {{ super.onResume(); immersive(); }}
+              @Override
+              public void onWindowFocusChanged(boolean hasFocus) {{ super.onWindowFocusChanged(hasFocus); if (hasFocus) immersive(); }}
+              private void immersive() {{
+                  if (Build.VERSION.SDK_INT >= 28) {{
+                      WindowManager.LayoutParams lp = getWindow().getAttributes();
+                      lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+                      getWindow().setAttributes(lp);
+                  }}
+                  getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                  WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
+                  WindowInsetsControllerCompat c = WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
+                  c.hide(WindowInsetsCompat.Type.systemBars());
+                  c.setSystemBarsBehavior(WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+              }}
+          }}
+          ''')
+          # Greddle's own icon in every size
+          src = Image.open('../icon-512.png').convert('RGBA')
+          shutil.rmtree(f'{app}/src/main/res/mipmap-anydpi-v26', ignore_errors=True)
+          for d, px in (('mdpi', 48), ('hdpi', 72), ('xhdpi', 96), ('xxhdpi', 144), ('xxxhdpi', 192)):
+              out = f'{app}/src/main/res/mipmap-{d}'
+              os.makedirs(out, exist_ok=True)
+              ic = src.resize((px, px), Image.LANCZOS)
+              for n in ('ic_launcher.png', 'ic_launcher_round.png', 'ic_launcher_foreground.png'):
+                  ic.save(f'{out}/{n}')
+          # version: 0.7.<build number>, so every build installs as an update
+          g = f'{app}/build.gradle'
+          s = open(g).read()
+          s = re.sub(r'versionCode\s+\d+', f'versionCode {run}', s)
+          s = re.sub(r'versionName\s+"[^"]*"', f'versionName "0.7.{run}"', s)
+          open(g, 'w').write(s)
+          print('adjusted', pkg)
+          PY
+
+      - name: Build and sign the APK
+        env:
+          KS: ${{ secrets.GREDDLE_KEYSTORE }}
+          PW: ${{ secrets.GREDDLE_KEY_PASSWORD }}
+          RUN: ${{ github.run_number }}
+        run: |
+          echo "$KS" | base64 -d > "$RUNNER_TEMP/greddle.jks"
+          cd build/android
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon \
+            -Pandroid.injected.signing.store.file="$RUNNER_TEMP/greddle.jks" \
+            -Pandroid.injected.signing.store.password="$PW" \
+            -Pandroid.injected.signing.key.alias=greddle \
+            -Pandroid.injected.signing.key.password="$PW"
+          cp app/build/outputs/apk/release/app-release.apk "$GITHUB_WORKSPACE/Greddle-0.7.$RUN.apk"
+
+      - name: Put the APK under Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.run_number }}
+        run: |
+          gh release create "apk-$RUN" "Greddle-0.7.$RUN.apk" \
+            --title "Greddle APK 0.7.$RUN" \
+            --notes "Built from commit ${GITHUB_SHA:0:7}. Download the .apk on your phone and open it to install or update."
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Greddle-APK
+          path: Greddle-0.7.*.apk
