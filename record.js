@@ -274,13 +274,6 @@ const Rec = (() => {
             App.toast(`Buffer: ${v}. The delay changed, so calibrate again before recording.`);
           })),
           el('div', { class: 'row' }, el('span', { style: 'width:90px', text: 'Input level' }), el('div', { style: 'flex:1' }, meter)),
-          ...(Engine.native() ? [el('div', { class: 'row' }, el('span', { style: 'width:90px', text: 'Recording' }), seg([[true, 'Native'], [false, 'Browser']], Engine.nativeOn(), async v => {
-            if (v === Engine.nativeOn()) return;
-            if (L) await stop();
-            try { localStorage.setItem('greddle_native', JSON.stringify(v)); } catch (e) {}
-            cfg.dev = ''; saveCfg(); session = { lat: null, label: null }; Engine.closeInput(); await ensureInput(); close(); settings();
-            App.toast(v ? 'Native recording: Android records on its own thread. Calibrate once for this input.' : 'Browser recording (the old way).');
-          }))] : []),
           el('p', { class: 'note', style: 'margin:0', text: diag() }));
       };
       paint();

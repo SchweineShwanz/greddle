@@ -204,7 +204,7 @@ const Engine = (() => {
   function inputPeakSince(seq) { let m = 0; for (const [q, v] of pkList) if (q > seq && v > m) m = v; return { peak: m, seq: pkSeq }; }
   // ---------- native input (the Android app): Android's own recorder on its own thread ----------
   const NA = () => window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.GreddleAudio;
-  const nativeOn = () => { try { return !!NA() && JSON.parse(localStorage.getItem('greddle_native') || 'true'); } catch (e) { return !!NA(); } };
+  const nativeOn = () => !!NA(); // the app always records natively
   let nListen = null, nState = null;
   // native capture time (nanoseconds) -> context time, through performance.now (both monotonic clocks)
   async function clockOffset() {

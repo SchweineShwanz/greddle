@@ -1,5 +1,5 @@
 # Greddle: builds the Android app (APK) from the files in this repo, on every upload.
-# The finished APK appears under Releases (right side of the repo page) as "Greddle-0.8.<number>.apk".
+# The finished APK appears under Releases (right side of the repo page) as "Greddle-1.0.<number>.apk".
 # Needs two repository secrets: GREDDLE_KEYSTORE (the signing key as text) and GREDDLE_KEY_PASSWORD.
 name: Build Greddle APK
 
@@ -48,7 +48,7 @@ jobs:
           {
             "name": "greddle",
             "private": true,
-            "version": "0.8.0",
+            "version": "1.0.0",
             "dependencies": {
               "@capacitor/android": "^7.0.0",
               "@capacitor/cli": "^7.0.0",
@@ -152,11 +152,11 @@ jobs:
           for st in glob.glob(f'{res}/values*/styles.xml'):
               t = open(st).read().replace('@drawable/splash', '@color/ic_launcher_background')
               open(st, 'w').write(t)
-          # version: 0.8.<build number>, so every build installs as an update
+          # version: 1.0.<build number>, so every build installs as an update
           g = f'{app}/build.gradle'
           s = open(g).read()
           s = re.sub(r'versionCode\s+\d+', f'versionCode {run}', s)
-          s = re.sub(r'versionName\s+"[^"]*"', f'versionName "0.8.{run}"', s)
+          s = re.sub(r'versionName\s+"[^"]*"', f'versionName "1.0.{run}"', s)
           open(g, 'w').write(s)
           print('adjusted', pkg)
           PY
@@ -175,18 +175,18 @@ jobs:
             -Pandroid.injected.signing.store.password="$PW" \
             -Pandroid.injected.signing.key.alias=greddle \
             -Pandroid.injected.signing.key.password="$PW"
-          cp app/build/outputs/apk/release/app-release.apk "$GITHUB_WORKSPACE/Greddle-0.8.$RUN.apk"
+          cp app/build/outputs/apk/release/app-release.apk "$GITHUB_WORKSPACE/Greddle-1.0.$RUN.apk"
 
       - name: Put the APK under Releases
         env:
           GH_TOKEN: ${{ github.token }}
           RUN: ${{ github.run_number }}
         run: |
-          gh release create "apk-$RUN" "Greddle-0.8.$RUN.apk" \
-            --title "Greddle 0.8.$RUN" \
+          gh release create "apk-$RUN" "Greddle-1.0.$RUN.apk" \
+            --title "Greddle 1.0.$RUN" \
             --notes "Built from commit ${GITHUB_SHA:0:7}. Download the .apk on your phone and open it to install or update."
 
       - uses: actions/upload-artifact@v4
         with:
           name: Greddle-APK
-          path: Greddle-0.8.*.apk
+          path: Greddle-1.0.*.apk
