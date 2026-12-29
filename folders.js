@@ -91,18 +91,36 @@ const Folders = (() => {
 
   // ---------- start: read every project folder ----------
   const restoredJson = [];
+  // a copied project folder next to its original: the copy gets its own ids (as a restored backup does)
+  async function asCopy(dir, j) {
+    const map = new Map(Object.keys(j.files || {}).map(fid => [fid, Media.uid('f')]));
+    Media.remapFiles(j.project, map);
+    const nf = {}; for (const [fid, m] of Object.entries(j.files || {})) nf[map.get(fid)] = m;
+    j.files = nf;
+    j.project.id = Media.uid('p'); j.project.name = (j.project.name || dir) + ' (copy)';
+    await FS().writeFile({ path: `${dir}/.project.json`, data: toB64(new TextEncoder().encode(JSON.stringify(j))) });
+    try { await FS().remove({ path: `${dir}/${MF}` }); } catch (e) {} // its safety copy knows the old ids: made again
+    return j;
+  }
   async function load() {
     projects.clear(); files.clear(); ms.clear();
-    const { entries } = await FS().list({ path: '' });
+    const { entries } = await FS().list({ path: '' }), found = [];
     for (const d of entries.filter(e => e.dir && e.name !== 'Backups' && !e.name.startsWith('.'))) {
       try {
         let j = null;
         try { const r = await FS().readFile({ path: `${d.name}/.project.json` }); j = JSON.parse(new TextDecoder().decode(fromB64(r.data))); }
         catch (er) { j = await jsonFromMaster(d.name); if (j) restoredJson.push(d.name); } // project data lost: from the project file
-        if (!j || !j.project || !j.project.id) continue;
-        projects.set(j.project.id, { p: j.project, dir: d.name });
-        for (const [fid, m] of Object.entries(j.files || {})) { const path = m.path; delete m.path; files.set(fid, { meta: m, proj: j.project.id, path }); }
+        if (j && j.project && j.project.id) found.push({ dir: d.name, j });
       } catch (e) { /* not a Greddle project folder */ }
+    }
+    // the folder named after the project comes first, so a copy is the one that gets new ids
+    found.sort((a, b) => (b.dir === safeName(b.j.project.name)) - (a.dir === safeName(a.j.project.name)));
+    for (let { dir, j } of found) {
+      try {
+        if (projects.has(j.project.id) || Object.keys(j.files || {}).some(fid => files.has(fid))) j = await asCopy(dir, j);
+        projects.set(j.project.id, { p: j.project, dir });
+        for (const [fid, m] of Object.entries(j.files || {})) { const path = m.path; delete m.path; files.set(fid, { meta: m, proj: j.project.id, path }); }
+      } catch (e) { console.warn('project folder', dir, e); }
     }
   }
 
