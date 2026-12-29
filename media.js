@@ -11,6 +11,7 @@ const Media = (() => {
       this.buf = Array.from({ length: channels }, () => new Float32Array(this.f.chunkFrames));
       this.fill = 0;
       this.mn = []; this.mx = []; this.plo = 0; this.phi = 0; this.pc = 0;
+      if (DB.declareFile) DB.declareFile(this.f);
     }
     async push(chs, n) {
       let i = 0;

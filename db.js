@@ -1,6 +1,6 @@
 // Greddle storage: projects, audio files and their chunks, kept in the phone's browser storage.
 'use strict';
-const DB = (() => {
+const IDBStore = (() => {
   let dbp = null;
   function open() {
     if (dbp) return dbp;
@@ -54,3 +54,6 @@ const DB = (() => {
     },
   };
 })();
+
+// The storage Greddle uses: the browser's own (above), or real folders in the Android app (folders.js).
+const DB = Object.assign({ idb: IDBStore, use(store) { Object.assign(DB, store); } }, IDBStore);

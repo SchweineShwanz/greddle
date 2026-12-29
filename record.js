@@ -252,7 +252,7 @@ const Rec = (() => {
       sel.append(el('option', { value: '', text: 'Default input' }));
       devs.forEach((dv, k) => sel.append(el('option', { value: dv.deviceId, text: dv.label || 'Input ' + (k + 1) })));
       sel.value = cfg.dev && devs.some(x => x.deviceId === cfg.dev) ? cfg.dev : '';
-      sel.onchange = async () => { cfg.dev = sel.value; saveCfg(); Engine.closeInput(); await ensureInput(); paint(); };
+      sel.onchange = async () => { cfg.dev = sel.value; saveCfg(); const dv = devs.find(x => x.deviceId === sel.value); App.P.input = dv ? dv.label || '' : ''; App.dirty(); Engine.closeInput(); await ensureInput(); paint(); };
       const body = el('div', { style: 'display:flex;flex-direction:column;gap:4px' });
       const meter = levelBar();
       const paint = () => {
@@ -317,8 +317,19 @@ const Rec = (() => {
   let dcT = 0;
   if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) navigator.mediaDevices.addEventListener('devicechange', () => {
     clearTimeout(dcT);
-    dcT = setTimeout(() => { if (Engine.input()) reconnect(true); }, 700);
+    dcT = setTimeout(async () => { const changed = await useProjectInput(); if (Engine.input() || changed) reconnect(true); }, 700);
   });
+  // each project remembers its input by name; when that device is there (also when plugged in later), use it
+  async function useProjectInput() {
+    const want = App.P && App.P.input; if (want == null) return false;
+    let devs = []; try { devs = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'audioinput'); } catch (e) { return false; }
+    const hit = want ? devs.find(d => d.label === want) : null, dev = hit ? hit.deviceId : '';
+    if (dev === cfg.dev) return false;
+    cfg.dev = dev; saveCfg();
+    if (Engine.input()) Engine.closeInput();
+    if (hit) App.toast('Input: ' + want);
+    return true;
+  }
 
-  return { press, stop, live: () => L, recover, settings, reconnect, calibrate };
+  return { press, stop, live: () => L, recover, settings, reconnect, calibrate, useProjectInput };
 })();

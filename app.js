@@ -1,6 +1,6 @@
 // Greddle - arrangement screen, transport, projects, tags, quick import.
 'use strict';
-const VERSION = 'v0.7';
+const VERSION = 'v0.7.1';
 const $ = id => document.getElementById(id);
 const COLORS = ['#7fd4e0', '#c3adff', '#ffad73', '#9be39b', '#ff8a80', '#f2c94c', '#f28ad0', '#a0b4ff'];
 const DEFAULT_COLOR = '#b8aec0';
@@ -55,6 +55,7 @@ const App = (() => {
   }
   async function openProject(p) {
     halt(); T.paused = false;
+    if (DB.setCurrent) DB.setCurrent(p.id);
     Engine.init(p.rate);
     files.clear();
     const ids = new Set();
@@ -83,6 +84,7 @@ const App = (() => {
     applyAll(); Engine.setClick(clickOn ? +$('mClickVol').value : 0);
     T.pos = startPoint();
     refreshLabels(); resize();
+    if (typeof Rec !== 'undefined' && Rec.useProjectInput) Rec.useProjectInput(); // the input this project used last time
   }
   function refreshLabels() {
     $('bpmLabel').textContent = P.bpm + ' BPM';
@@ -118,6 +120,7 @@ const App = (() => {
     const p = newProjectData('Demo song', 96, 4, Engine.rate());
     p.loop = { on: false, start: 8, end: 24 };
     const prev = P; P = p;
+    await DB.putProject(p); if (DB.setCurrent) DB.setCurrent(p.id); // its folder exists before its audio
     const rate = Engine.rate(), beat = 60 / 96;
     const mk = (beats, fn) => { const len = Math.round(beats * beat * rate), b = Engine.createBuffer(1, len), d = b.getChannelData(0); fn(d, rate, beat, len); return b; };
     const hit = (d, len, s, fn, dur, rate) => { const n = Math.floor(dur * rate), f = Math.floor(rate * 0.01); for (let i = 0; i < n && s + i < len; i++) d[s + i] += fn(i / rate) * Math.min(1, (n - i) / f); };
@@ -1565,7 +1568,7 @@ const App = (() => {
         el('span', { class: 'pt', text: fmtDate(p.modified) }), open, more));
     }
     const est = await DB.estimate();
-    $('pFoot').textContent = est ? `Greddle uses ${(est.usage / 1e6).toFixed(0)} MB · about ${(est.quota / 1e9).toFixed(1)} GB available to it on this phone` : '';
+    $('pFoot').textContent = est ? (est.free != null ? `Projects folder "${est.folder || 'Greddle'}": ${(est.usage / 1e6).toFixed(0)} MB used · ${(est.free / 1e9).toFixed(1)} GB free` : `Greddle uses ${(est.usage / 1e6).toFixed(0)} MB · about ${(est.quota / 1e9).toFixed(1)} GB available to it on this phone`) : '';
     $('projects').classList.remove('hidden');
   }
   function projectMore(p, anchor) {
@@ -1620,16 +1623,22 @@ const App = (() => {
       [...(p.recordings || []), ...(p.imports || [])].forEach(r => [r.file, ...(r.derived || [])].forEach(id => ids.add(id)));
       const list = []; for (const id of ids) { const f = await DB.getFile(id); if (f) list.push(f); }
       const blob = await Media.exportBackup(p, list);
-      await saveBlob(blob, p.name.replace(/[^\w \-]+/g, '').trim() + ' ' + new Date().toISOString().slice(0, 16).replace('T', ' ').replace(':', '') + '.greddle');
-      if (isApp) toast('Backup saved to ' + saveWhere());
+      await saveBlob(blob, p.name.replace(/[^\w \-]+/g, '').trim() + ' ' + new Date().toISOString().slice(0, 16).replace('T', ' ').replace(':', '') + '.greddle', 'backup');
+      if (isApp) toast('Backup saved to ' + saveWhere('backup'));
     } catch (e) { toast('Backup failed: ' + e.message); }
     busy(false);
   }
 
   // ---------- saving files: the browser downloads them; the Android app writes them to Documents/Greddle ----------
   const isApp = !!(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform());
-  const saveWhere = () => isApp ? 'Documents/Greddle on your phone' : 'your Downloads';
-  async function saveBlob(blob, name) {
+  const saveWhere = kind => DB.isFolders ? (kind === 'backup' ? 'the Backups folder' : 'this project\'s Exports folder') : isApp ? 'Documents/Greddle on your phone' : 'your Downloads';
+  async function saveBlob(blob, name, kind) {
+    if (DB.isFolders) {
+      const FS = window.Capacitor.Plugins.GreddleFS, path = kind === 'backup' ? DB.backupPath(name) : DB.exportPath(P.id, name), CH = 3 * 1024 * 1024;
+      const b64 = async part => { const u = new Uint8Array(await part.arrayBuffer()); let s = ''; for (let i = 0; i < u.length; i += 32768) s += String.fromCharCode.apply(null, u.subarray(i, i + 32768)); return btoa(s); };
+      for (let i = 0; i < Math.max(1, blob.size); i += CH) await FS.writeAt({ path, offset: i, data: await b64(blob.slice(i, i + CH)), truncate: i === 0 });
+      return;
+    }
     if (!isApp) {
       const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name;
       document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000); return;
@@ -1670,7 +1679,7 @@ const App = (() => {
     if (Rec.live()) await Rec.stop();
     closePop(); refreshLabels();
     const est = await DB.estimate();
-    $('mStore').textContent = est ? `Stored on this phone: ${(est.usage / 1e6).toFixed(0)} MB used by Greddle.` : '';
+    $('mStore').textContent = est ? (est.free != null ? `Projects folder: ${(est.usage / 1e6).toFixed(0)} MB used · ${(est.free / 1e9).toFixed(1)} GB free · about ${Math.floor(est.free / (P.rate * 8 * 60))} min of stereo recording left.` : `Stored on this phone: ${(est.usage / 1e6).toFixed(0)} MB used by Greddle.`) : '';
     $('menu').classList.remove('hidden');
   };
   document.querySelectorAll('[data-close]').forEach(b => b.onclick = () => $(b.dataset.close).classList.add('hidden'));
@@ -1685,6 +1694,7 @@ const App = (() => {
   $('mImpAdv').onclick = () => $('fileAdv').click();
   $('fileAdv').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) { $('menu').classList.add('hidden'); AdvImport.open(f); } };
   $('mProjects').onclick = showProjects;
+  if (isApp) { $('mFolder').classList.remove('hidden'); $('mFolder').onclick = () => confirmDialog('Choose another projects folder?', 'Greddle will use the folder you pick from now on, for example one on your SD card. Projects in the current folder stay where they are; you can copy them over with your file manager.', 'Choose folder', async () => { await save(); await Folders.changeFolder(); location.reload(); }); }
   $('mBackup').onclick = async () => { await save(); exportBackup(P); };
   $('pNew').onclick = newProjectDialog;
   $('pImport').onclick = () => $('backupIn').click();
@@ -1732,6 +1742,8 @@ const App = (() => {
   // ---------- start ----------
   async function start() {
     busy(true, 'Opening Greddle…');
+    await Promise.resolve();
+    if (isApp && window.Capacitor.Plugins.GreddleFS) DB.use(await Folders.start(DB.idb)); // the app: real project folders
     await DB.open(); DB.persist();
     let p = null;
     try { const last = localStorage.getItem('greddle_last'); if (last) p = await DB.getProject(last); } catch (e) {}
