@@ -245,15 +245,14 @@ const Rec = (() => {
   // ---------- settings ----------
   async function settings() {
     const inp = await ensureInput();
-    let devs = [];
-    try { devs = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'audioinput'); } catch (e) {}
+    const devs = await Engine.listInputs();
     App.dialog((d, close) => {
       const seg = (opts, cur, on) => { const r = el('div', { class: 'btnrow', style: 'flex:1' }); opts.forEach(([v, t]) => { const b = el('button', { class: v === cur ? 'primary' : '', text: t }); b.onclick = () => on(v); r.append(b); }); return r; };
       const sel = el('select');
       sel.append(el('option', { value: '', text: 'Default input' }));
-      devs.forEach((dv, k) => sel.append(el('option', { value: dv.deviceId, text: dv.label || 'Input ' + (k + 1) })));
-      sel.value = cfg.dev && devs.some(x => x.deviceId === cfg.dev) ? cfg.dev : '';
-      sel.onchange = async () => { cfg.dev = sel.value; saveCfg(); const dv = devs.find(x => x.deviceId === sel.value); App.P.input = dv ? dv.label || '' : ''; App.dirty(); Engine.closeInput(); await ensureInput(); paint(); };
+      devs.forEach(dv => sel.append(el('option', { value: dv.id, text: dv.label })));
+      sel.value = cfg.dev && devs.some(x => x.id === cfg.dev) ? cfg.dev : '';
+      sel.onchange = async () => { cfg.dev = sel.value; saveCfg(); const dv = devs.find(x => x.id === sel.value); App.P.input = dv ? dv.label || '' : ''; App.dirty(); Engine.closeInput(); await ensureInput(); paint(); };
       const body = el('div', { style: 'display:flex;flex-direction:column;gap:4px' });
       const meter = levelBar();
       const paint = () => {
@@ -275,6 +274,13 @@ const Rec = (() => {
             App.toast(`Buffer: ${v}. The delay changed, so calibrate again before recording.`);
           })),
           el('div', { class: 'row' }, el('span', { style: 'width:90px', text: 'Input level' }), el('div', { style: 'flex:1' }, meter)),
+          ...(Engine.native() ? [el('div', { class: 'row' }, el('span', { style: 'width:90px', text: 'Recording' }), seg([[true, 'Native'], [false, 'Browser']], Engine.nativeOn(), async v => {
+            if (v === Engine.nativeOn()) return;
+            if (L) await stop();
+            try { localStorage.setItem('greddle_native', JSON.stringify(v)); } catch (e) {}
+            cfg.dev = ''; saveCfg(); session = { lat: null, label: null }; Engine.closeInput(); await ensureInput(); close(); settings();
+            App.toast(v ? 'Native recording: Android records on its own thread. Calibrate once for this input.' : 'Browser recording (the old way).');
+          }))] : []),
           el('p', { class: 'note', style: 'margin:0', text: diag() }));
       };
       paint();
@@ -287,7 +293,8 @@ const Rec = (() => {
   function diag() {
     const g = Engine.inputGaps(), ctx = Engine.context();
     const last = [...P().recordings].reverse().find(r => r.gaps);
-    return `Diagnostics · playback pieces late this session: ${App.lateCount()} · input gaps this session: ${g.gaps}${g.gaps ? ` (${Math.round(g.ms)} ms missing)` : ''} · last take: ${last ? `${last.gaps.n} gaps` : '–'} · ${ctx ? Math.round(ctx.sampleRate / 100) / 10 + ' kHz, output delay ' + Math.round(Engine.outLatency() * 1000) + ' ms' : ''}`;
+    const ni = Engine.nativeInfo(), inp = Engine.input();
+    return `Diagnostics · ${inp && inp.native ? `native input (${inp.source}, ${inp.nativeRate / 1000} kHz)${ni ? ` · lost-input jumps: ${ni.jumps} · clock drift ${ni.drift.toFixed(1)} ms` : ''} · ` : ''}playback pieces late this session: ${App.lateCount()} · input gaps this session: ${g.gaps}${g.gaps ? ` (${Math.round(g.ms)} ms missing)` : ''} · last take: ${last ? `${last.gaps.n} gaps` : '–'} · ${ctx ? Math.round(ctx.sampleRate / 100) / 10 + ' kHz, output delay ' + Math.round(Engine.outLatency() * 1000) + ' ms' : ''}`;
   }
   // thin input meter along the left edge of the track field, with its own clip light
   let inRun = false;
@@ -316,15 +323,15 @@ const Rec = (() => {
   }
   // plugging the recorder in or out
   let dcT = 0;
-  if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) navigator.mediaDevices.addEventListener('devicechange', () => {
+  Engine.onDevices(() => {
     clearTimeout(dcT);
     dcT = setTimeout(async () => { const changed = await useProjectInput(); if (Engine.input() || changed) reconnect(true); }, 700);
   });
   // each project remembers its input by name; when that device is there (also when plugged in later), use it
   async function useProjectInput() {
     const want = App.P && App.P.input; if (want == null) return false;
-    let devs = []; try { devs = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'audioinput'); } catch (e) { return false; }
-    const hit = want ? devs.find(d => d.label === want) : null, dev = hit ? hit.deviceId : '';
+    const devs = await Engine.listInputs();
+    const hit = want ? devs.find(d => d.label === want) : null, dev = hit ? hit.id : '';
     if (dev === cfg.dev) return false;
     cfg.dev = dev; saveCfg();
     if (Engine.input()) Engine.closeInput();

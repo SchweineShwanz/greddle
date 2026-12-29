@@ -202,9 +202,78 @@ const Engine = (() => {
   const ring = [], pkList = []; let pkSeq = 0;
   // the loudest input since a meter last looked (each meter keeps its own place)
   function inputPeakSince(seq) { let m = 0; for (const [q, v] of pkList) if (q > seq && v > m) m = v; return { peak: m, seq: pkSeq }; }
+  // ---------- native input (the Android app): Android's own recorder on its own thread ----------
+  const NA = () => window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.GreddleAudio;
+  const nativeOn = () => { try { return !!NA() && JSON.parse(localStorage.getItem('greddle_native') || 'true'); } catch (e) { return !!NA(); } };
+  let nListen = null, nState = null;
+  // native capture time (nanoseconds) -> context time, through performance.now (both monotonic clocks)
+  async function clockOffset() {
+    let best = null;
+    for (let k = 0; k < 7; k++) { const t0 = performance.now(), r = await NA().clock(), t1 = performance.now(); if (!best || t1 - t0 < best.rt) best = { rt: t1 - t0, off: r.nanos / 1e6 - (t0 + t1) / 2 }; }
+    return best.off; // ms to subtract from native time to get performance.now time
+  }
+  function perfToCtx(perfMs) {
+    const ts = ctx.getOutputTimestamp ? ctx.getOutputTimestamp() : null;
+    if (ts && ts.performanceTime) return ts.contextTime + (perfMs - ts.performanceTime) / 1000;
+    return ctx.currentTime - outLatency() + (perfMs - performance.now()) / 1000;
+  }
+  async function openNative(deviceId) {
+    const off = await clockOffset();
+    const st = { anchor: null, last: 0, jumps: 0, drift: 0, off };
+    const rate = ctx.sampleRate;
+    if (nListen) { try { await nListen.remove(); } catch (e) {} nListen = null; }
+    nListen = await NA().addListener('input', ev => {
+      if (!inp || !inp.native) return;
+      const raw = atob(ev.data), u = new Uint8Array(raw.length); for (let i = 0; i < raw.length; i++) u[i] = raw.charCodeAt(i);
+      const f32 = new Float32Array(u.buffer), n = ev.n, ch = ev.ch, a = new Float32Array(n), b = new Float32Array(n);
+      for (let i = 0; i < n; i++) { a[i] = f32[i * ch]; b[i] = ch > 1 ? f32[i * ch + 1] : a[i]; }
+      // where this block sits on the playback timeline: anchored once, then counted sample by sample;
+      // only a real jump (input lost inside Android) moves it, so normal blocks join without seams
+      let f;
+      if (ev.nanos > 0) {
+        const ctxT = perfToCtx(ev.nanos / 1e6 - st.off), byTime = Math.round(ctxT * rate);
+        if (st.anchor == null) st.anchor = byTime - ev.frame;
+        const byCount = st.anchor + ev.frame, d = byTime - byCount;
+        // timestamps wobble by a few ms and clocks drift slowly; only a sudden step of 15 ms+ means lost input
+        const rec = st.recent || (st.recent = []), base = rec.length ? rec.slice().sort((x, y) => x - y)[rec.length >> 1] : 0;
+        if (rec.length >= 4 && d - base > rate * 0.015) { st.anchor += Math.round(d - base); st.jumps++; st.recent = []; }
+        else { rec.push(d); if (rec.length > 9) rec.shift(); }
+        st.drift = base / rate * 1000;
+        f = st.anchor + ev.frame;
+      } else { if (st.anchor == null) st.anchor = Math.round((ctx.currentTime - outLatency()) * rate) - ev.frame; f = st.anchor + ev.frame; }
+      feed(f, a, b);
+    });
+    const r = await NA().start({ rate, channels: 2, device: deviceId ? +deviceId : 0 });
+    nState = st;
+    inp = { native: true, label: r.label, deviceId: String(r.device || deviceId || ''), source: r.source, nativeRate: r.rate };
+    return inp;
+  }
+  // one block of input, wherever it came from: into the 40 s ring, the meters and the recorder
+  function feed(f, a, b) {
+    if (ringEnd && f > ringEnd) { gaps++; gapFrames += f - ringEnd; } // input that never arrived
+    ring.push({ f, a, b }); ringEnd = f + a.length;
+    let pk = 0; for (let i = 0; i < a.length; i += 4) { const v = Math.max(Math.abs(a[i]), Math.abs(b[i])); if (v > pk) pk = v; }
+    inPeak = Math.max(pk, inPeak * 0.8); if (pk > inPeakHold) inPeakHold = pk;
+    pkSeq++; pkList.push([pkSeq, pk]); if (pkList.length > 64) pkList.shift();
+    const keep = ctx.sampleRate * 40;
+    while (ring.length && ring[0].f + ring[0].a.length < ringEnd - keep) ring.shift();
+    if (onCap) onCap(f, a, b);
+  }
+  // the inputs to choose from: Android's own list in the app, the browser's otherwise
+  async function listInputs() {
+    if (nativeOn()) { try { const r = await NA().devices(); return r.devices.map(d => ({ id: String(d.id), label: d.label })); } catch (e) {} }
+    try { return (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'audioinput').map((d, k) => ({ id: d.deviceId, label: d.label || 'Input ' + (k + 1) })); } catch (e) { return []; }
+  }
+  function onDevices(cb) {
+    if (NA()) NA().addListener('devices', () => cb());
+    if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) navigator.mediaDevices.addEventListener('devicechange', () => cb());
+  }
+
   async function openInput(deviceId) {
     init(); await resume();
     closeInput();
+    ring.length = 0; ringEnd = 0; gaps = 0; gapFrames = 0;
+    if (nativeOn()) return openNative(deviceId);
     const c = { audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: { ideal: 2 } } };
     if (deviceId) c.audio.deviceId = { exact: deviceId };
     let stream;
@@ -214,18 +283,7 @@ const Engine = (() => {
     const node = new AudioWorkletNode(ctx, 'greddle-cap', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1], channelCount: 2, channelCountMode: 'explicit' });
     const sink = ctx.createGain(); sink.gain.value = 0; node.connect(sink); sink.connect(ctx.destination);
     const src = ctx.createMediaStreamSource(stream); src.connect(node);
-    ring.length = 0; ringEnd = 0; gaps = 0; gapFrames = 0;
-    node.port.onmessage = ev => {
-      const { f, a, b } = ev.data;
-      if (ringEnd && f > ringEnd) { gaps++; gapFrames += f - ringEnd; } // input that never arrived
-      ring.push({ f, a, b }); ringEnd = f + a.length;
-      let pk = 0; for (let i = 0; i < a.length; i += 4) { const v = Math.max(Math.abs(a[i]), Math.abs(b[i])); if (v > pk) pk = v; }
-      inPeak = Math.max(pk, inPeak * 0.8); if (pk > inPeakHold) inPeakHold = pk;
-      pkSeq++; pkList.push([pkSeq, pk]); if (pkList.length > 64) pkList.shift();
-      const keep = ctx.sampleRate * 40;
-      while (ring.length && ring[0].f + ring[0].a.length < ringEnd - keep) ring.shift();
-      if (onCap) onCap(f, a, b);
-    };
+    node.port.onmessage = ev => { const { f, a, b } = ev.data; feed(f, a, b); };
     const tr = stream.getAudioTracks()[0], st = tr.getSettings ? tr.getSettings() : {};
     inp = { stream, src, node, sink, label: tr.label || 'Default input', deviceId: st.deviceId || deviceId || '' };
     tr.onended = () => { if (inp && inp.stream === stream) inp.ended = true; };
@@ -233,6 +291,7 @@ const Engine = (() => {
   }
   function closeInput() {
     if (!inp) return;
+    if (inp.native) { try { NA().stop(); } catch (e) {} inp = null; inPeak = 0; return; }
     try { inp.src.disconnect(); inp.node.disconnect(); inp.sink.disconnect(); } catch (e) {}
     try { inp.stream.getTracks().forEach(t => t.stop()); } catch (e) {}
     inp = null; inPeak = 0;
@@ -257,6 +316,7 @@ const Engine = (() => {
   return { buffers: () => Object.keys(BUFFERS), buffer: () => bufName, setBuffer(n) { bufName = n; try { localStorage.setItem('greddle_buffer', JSON.stringify(n)); } catch (e) {} },
     inputPeakSince,
     inputGaps: () => ({ gaps, ms: gapFrames / (ctx ? ctx.sampleRate : 48000) * 1000 }), inputPeakHold: () => { const v = inPeakHold; inPeakHold = 0; return v; },
+    listInputs, onDevices, nativeOn, native: () => !!NA(), nativeInfo: () => nState ? { jumps: nState.jumps, drift: nState.drift } : null,
     openInput, closeInput, input: () => inp, inputLevel: () => { const v = inPeak; inPeak *= 0.9; return v; }, inputEnd: () => ringEnd, inputRange, onInput: cb => { onCap = cb; }, impulse, countClick,
     init, level, renderStretch, XF: () => XF, resume, rate, now, outLatency, context, setTrack, setMaster, setClick, cached, load, dropFile, playSlice, click, stopAll, decode, createBuffer, renderVarispeed };
 })();
