@@ -272,6 +272,10 @@ const Recs = (() => {
       menu.append(el('div', { class: 'row' }, el('span', { class: 'lbl', text: 'Take' }), mk('−', -1), v, mk('+', 1)));
     }
     const b = (html, fn, cls) => { const e = el('button', { html, class: cls || '' }); e.onclick = fn; return e; };
+    if (!f) { // the audio is gone: the entry can only be removed
+      menu.append(el('div', { class: 'note', style: 'font-size:12px;color:#ff8a80', text: 'The audio file of this entry is missing.' }));
+      menu.append(b('Remove this entry', () => { closeMenu(); App.remember(); if (r.kind === 'R') { P().recordings = P().recordings.filter(x => x !== r); if (P().rec.shown === r.id) P().rec.shown = null; } else P().imports = P().imports.filter(x => x !== r); App.applyAll(); App.dirty(); paint(); App.toast(App.label(r) + ' removed'); }, 'danger'));
+    }
     const place = () => { closeMenu(); if (isRec()) placeRec(r); else placeMenu(r); };
     const exp = () => { closeMenu(); Export.exportFile(r.file, r.name || App.label(r), isRec() ? r.offset : 0); }; // a recording: from its official start
     if (folder === 'active') {
@@ -353,6 +357,7 @@ const Recs = (() => {
       if (on(r)) { g.fillStyle = isRec() ? 'rgba(255,138,128,.08)' : 'rgba(127,212,224,.08)'; g.fillRect(0, y, W, LANE); }
       const c = clipOf(r), f = fileOf(r), tag = App.tagOf(r), col = on(r) ? hi : tag ? tag.color : '#b8aec0';
       const x1 = bx(c.start), x2 = bx(c.start + c.len), py = y + 5, ph = LANE - 10;
+      if (!f) { g.fillStyle = '#ff8a80'; g.font = '600 12px system-ui, sans-serif'; g.textBaseline = 'top'; g.fillText('file missing: the audio of this entry is gone (dropdown → Remove this entry)', 8, py + 12); g.strokeStyle = '#3b3042'; g.beginPath(); g.moveTo(0, y + LANE - .5); g.lineTo(W, y + LANE - .5); g.stroke(); return; }
       if (x2 < 0 || x1 > W) { g.strokeStyle = '#3b3042'; g.beginPath(); g.moveTo(0, y + LANE - .5); g.lineTo(W, y + LANE - .5); g.stroke(); return; } // off screen: no name pinned to the edge
       g.globalAlpha = on(r) ? 1 : 0.6;
       g.fillStyle = col + '2e'; rr(x1 + 1, py, x2 - x1 - 2, ph, 6); g.fill();

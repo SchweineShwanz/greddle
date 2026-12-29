@@ -160,12 +160,25 @@ const Media = (() => {
     new DataView(head.buffer).setUint32(8, json.length, true);
     return new Blob([head, json, ...parts], { type: 'application/octet-stream' });
   }
-  async function importBackup(blob) {
+  // all audio files a project uses (clips, fused originals, recordings, imports and their processed copies)
+  function filesOf(p) {
+    const ids = new Set(), walk = t => { t.clips.forEach(c => ids.add(c.file)); (t.fused || []).forEach(walk); };
+    (p.tracks || []).forEach(walk); [...(p.recordings || []), ...(p.imports || [])].forEach(r => [r.file, ...(r.derived || [])].forEach(id => ids.add(id)));
+    return ids;
+  }
+  function remapFiles(p, map) {
+    const m = id => map.get(id) || id, walk = t => { t.clips.forEach(c => { c.file = m(c.file); }); (t.fused || []).forEach(walk); };
+    (p.tracks || []).forEach(walk); [...(p.recordings || []), ...(p.imports || [])].forEach(r => { r.file = m(r.file); if (r.derived) r.derived = r.derived.map(m); });
+  }
+  async function importBackup(blob, beforeFiles) {
     const ab = await blob.arrayBuffer();
     if (new TextDecoder().decode(new Uint8Array(ab, 0, 8)) !== 'GREDDLE1') throw new Error('not a Greddle backup');
     const jl = new DataView(ab).getUint32(8, true);
     const meta = JSON.parse(new TextDecoder().decode(new Uint8Array(ab, 12, jl)));
     let o = 12 + jl;
+    const map = new Map(meta.files.map(m => [m.id, uid('f')]));
+    meta.files.forEach(m => { m.id = map.get(m.id); }); remapFiles(meta.project, map);
+    if (beforeFiles) await beforeFiles(meta.project); // e.g. give it its own folder first
     const take = n => { const a = new Float32Array(ab.slice(o, o + n * 4)); o += n * 4; return a; };
     for (const m of meta.files) {
       const f = { ...m }; delete f.peakLen; delete f.chunkLens;
@@ -180,5 +193,5 @@ const Media = (() => {
     return meta.project;
   }
 
-  return { PEAK, uid, Writer, fromAudioBuffer, importFile, readRange, exportBackup, importBackup };
+  return { filesOf, remapFiles, PEAK, uid, Writer, fromAudioBuffer, importFile, readRange, exportBackup, importBackup };
 })();

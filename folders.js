@@ -174,32 +174,70 @@ const Folders = (() => {
     return { mn: Float32Array.from(mn), mx: Float32Array.from(mx) };
   }
 
+  // copy one file into a project's folder (under a new id if needed), from the browser storage or another folder
+  async function copyIn(projId, f, newId, fromFolder) {
+    const g = { ...f, id: newId || f.id };
+    delete g.peaks;
+    store.setCurrent(projId); store.declareFile(g);
+    for (let i = 0; i < f.chunks; i++) { const d = fromFolder ? await store.getChunk(f.id, i) : await IDB.getChunk(f.id, i); if (d) await store.putChunk(g.id, i, d); }
+    await store.putFile(f.peaks ? { ...g, peaks: f.peaks } : g);
+  }
   // ---------- moving the browser-storage projects into folders, once ----------
+  // Every file a project uses is copied into that project's own folder. Audio shared by two projects
+  // (a restored backup, for example) gets a copy in each, with its own id. Nothing is skipped silently.
+  const report = { moved: 0, missing: [] };
   async function migrate() {
     const old = await IDB.allProjects();
-    if (!old.length) return 0;
     let n = 0;
     for (const p of old) {
-      if (projects.has(p.id)) continue;
+      if (projects.has(p.id)) { await IDB.deleteProject(p.id); continue; }
       App.busy(true, `Moving "${p.name}" into its folder…`);
       store.setCurrent(p.id);
       await store.putProject(p);
-      const ids = new Set(), walk = t => { t.clips.forEach(c => ids.add(c.file)); (t.fused || []).forEach(walk); };
-      p.tracks.forEach(walk); [...(p.recordings || []), ...(p.imports || [])].forEach(r => [r.file, ...(r.derived || [])].forEach(id => ids.add(id)));
-      for (const id of ids) {
-        const f = await IDB.getFile(id); if (!f) continue;
-        store.declareFile(f);
-        for (let i = 0; i < f.chunks; i++) { const d = await IDB.getChunk(id, i); if (d) await store.putChunk(id, i, d); }
-        await store.putFile(f);
+      const map = new Map();
+      for (const id of Media.filesOf(p)) {
+        const f = await IDB.getFile(id);
+        if (!f) { report.missing.push(`${p.name}: ${id}`); continue; }
+        const owner = files.get(id);
+        const newId = owner && owner.proj !== p.id ? Media.uid('f') : null;
+        if (newId) map.set(id, newId);
+        if (!owner || newId) await copyIn(p.id, f, newId);
       }
-      await saveJson(p.id);
-      // check: the project data reads back, then the browser copy can go
+      if (map.size) Media.remapFiles(p, map);
+      await store.putProject(p); await saveJson(p.id);
       const r = await FS().readFile({ path: `${projects.get(p.id).dir}/.project.json` });
       const j = JSON.parse(new TextDecoder().decode(fromB64(r.data)));
-      if (j.project.id === p.id) { await IDB.deleteProject(p.id); n++; }
+      if (j.project.id === p.id) { await IDB.deleteProject(p.id); n++; } // the old audio stays in the browser storage as a spare
     }
     App.busy(false);
+    report.moved = n;
     return n;
+  }
+  // on opening a project: audio it uses that isn't in its own folder comes over (from the old browser
+  // storage, or as a copy from another project's folder). Returns what changed, so the project can be saved.
+  async function repair(p) {
+    let restored = 0; const missing = [], map = new Map();
+    // what is really on disk (a file can be listed but deleted outside Greddle)
+    const onDisk = new Set(), dir = (projects.get(p.id) || {}).dir;
+    if (dir) for (const sub of ['Imports', 'Recordings', 'Bounces']) { try { (await FS().list({ path: `${dir}/${sub}` })).entries.forEach(e => onDisk.add(`${sub}/${e.name}`.toLowerCase())); } catch (e) {} }
+    for (const id of Media.filesOf(p)) {
+      let x = files.get(id);
+      if (x && x.proj === p.id && !onDisk.has(x.path.toLowerCase())) {
+        const f = await IDB.getFile(id);
+        if (f && f.chunks) { App.busy(true, 'Bringing back missing audio…'); files.delete(id); await copyIn(p.id, f, null, false); restored++; }
+        else { files.delete(id); missing.push(id); }
+        continue;
+      }
+      if (x && x.proj === p.id) continue;
+      if (x) { const f = { ...x.meta, id }; const nid = Media.uid('f'); App.busy(true, 'Copying audio into this project…'); await copyIn(p.id, f, nid, true); map.set(id, nid); restored++; continue; }
+      const f = await IDB.getFile(id);
+      if (f) { App.busy(true, 'Bringing over audio…'); await copyIn(p.id, f, null, false); restored++; }
+      else missing.push(id);
+    }
+    App.busy(false);
+    if (map.size) Media.remapFiles(p, map);
+    store.setCurrent(p.id);
+    return { restored, missing, changed: restored > 0 };
   }
 
   // ---------- first start: choose the folder ----------
@@ -220,10 +258,10 @@ const Folders = (() => {
     if (!root || !root.ok) { App.busy(false); await chooseDialog(root && root.uri); App.busy(true, 'Opening your projects…'); }
     await load();
     const moved = await migrate();
-    if (moved) App.toast(`${moved} project${moved > 1 ? 's' : ''} moved into folders`);
+    if (moved) App.toast(`${moved} project${moved > 1 ? 's' : ''} moved into folders` + (report.missing.length ? ` · ${report.missing.length} audio file${report.missing.length > 1 ? 's were' : ' was'} already gone before the move` : ''));
     return store;
   }
   async function changeFolder() { await chooseDialog(false); await load(); }
 
-  return { start, changeFolder, store };
+  return { start, changeFolder, store, repair, report };
 })();

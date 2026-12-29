@@ -10,7 +10,8 @@ const Rec = (() => {
     get(k, d) { try { const v = localStorage.getItem('greddle_' + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
     set(k, v) { try { localStorage.setItem('greddle_' + k, JSON.stringify(v)); } catch (e) {} },
   };
-  const cfg = Object.assign({ dev: '', chans: 'Stereo', count: 1, everySession: true }, store.get('rec', {}));
+  const cfg = Object.assign({ dev: '', chans: 'Stereo', count: 1, everySession: false }, store.get('rec', {}));
+  if (!store.get('timing_v2', false)) { cfg.everySession = false; store.set('timing_v2', true); store.set('rec', cfg); } // measured delays proved stable: reuse the last one
   const saveCfg = () => store.set('rec', cfg);
   // the delay is different every session but stable within one, so it is measured once per session
   let session = { lat: null, label: null };

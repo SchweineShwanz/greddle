@@ -1,6 +1,6 @@
 // Greddle - arrangement screen, transport, projects, tags, quick import.
 'use strict';
-const VERSION = 'v0.7.1';
+const VERSION = 'v0.7.2';
 const $ = id => document.getElementById(id);
 const COLORS = ['#7fd4e0', '#c3adff', '#ffad73', '#9be39b', '#ff8a80', '#f2c94c', '#f28ad0', '#a0b4ff'];
 const DEFAULT_COLOR = '#b8aec0';
@@ -56,6 +56,12 @@ const App = (() => {
   async function openProject(p) {
     halt(); T.paused = false;
     if (DB.setCurrent) DB.setCurrent(p.id);
+    if (DB.isFolders) { // every file this project uses belongs in its own folder
+      const r = await Folders.repair(p);
+      if (r.changed) await DB.putProject(p);
+      if (r.restored) setTimeout(() => toast(`${r.restored} audio file${r.restored > 1 ? 's' : ''} brought into this project's folder`), 600);
+      if (r.missing.length) setTimeout(() => toast(`${r.missing.length} audio file${r.missing.length > 1 ? 's are' : ' is'} missing from this project (shown as "file missing")`), 1800);
+    }
     Engine.init(p.rate);
     files.clear();
     const ids = new Set();
@@ -250,6 +256,13 @@ const App = (() => {
     return Math.max(pass.from, Math.min(pass.end, bAt(pass, heard)));
   }
   const loopActive = () => P.loop.on && !T.noLoop;
+  // wherever playback would start, the first seconds of audio get loaded already
+  let preAt = null;
+  setInterval(() => {
+    if (!P || T.playing) return;
+    const b = startPoint(); if (b === preAt) return; preAt = b;
+    try { for (const q of pieces(b, b + 8 / spb())) if (!Engine.cached(q.f, q.i)) Engine.load(q.f, q.i); } catch (e) {}
+  }, 600);
   function passEnd(from) { return loopActive() ? P.loop.end : Infinity; } // without loop: keeps playing until Stop
   function addPass(from, time) { T.passes.push({ from, end: passEnd(from), time, sched: from, done: new Set() }); if (T.passes.length > 4) T.passes.shift(); }
 
@@ -1702,9 +1715,12 @@ const App = (() => {
     const f = e.target.files[0]; e.target.value = ''; if (!f) return;
     busy(true, 'Restoring backup…');
     try {
-      const p = await Media.importBackup(f);
-      if (await DB.getProject(p.id)) { p.id = Media.uid('p'); p.name += ' (restored)'; }
-      await DB.putProject(p); busy(false); showProjects(); toast('Backup restored: ' + p.name);
+      const p = await Media.importBackup(f, async q => {
+        if (await DB.getProject(q.id)) { q.id = Media.uid('p'); q.name += ' (restored)'; }
+        await DB.putProject(q); if (DB.setCurrent) DB.setCurrent(q.id); // its audio goes into its own folder
+      });
+      await DB.putProject(p); if (DB.setCurrent && P) DB.setCurrent(P.id);
+      busy(false); showProjects(); toast('Backup restored: ' + p.name);
     } catch (err) { busy(false); toast('Could not restore: ' + err.message); }
   };
   document.addEventListener('keydown', e => {
@@ -1747,7 +1763,13 @@ const App = (() => {
     await DB.open(); DB.persist();
     let p = null;
     try { const last = localStorage.getItem('greddle_last'); if (last) p = await DB.getProject(last); } catch (e) {}
-    if (!p) { const all = (await DB.allProjects()).sort((a, b) => b.modified - a.modified); p = all[0] || await makeDemo(); }
+    if (!p) {
+      const all = (await DB.allProjects()).sort((a, b) => b.modified - a.modified);
+      p = all[0];
+      if (!p && localStorage.getItem('greddle_demo_done')) { p = newProjectData('Untitled song', 96, 4, 48000); await DB.putProject(p); }
+      if (!p) p = await makeDemo();
+      try { localStorage.setItem('greddle_demo_done', '1'); } catch (e) {}
+    }
     await openProject(p);
     busy(false); updateBar(); wake();
     EditClip.restoreSaved();
