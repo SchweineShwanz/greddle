@@ -1,6 +1,6 @@
 // Greddle - arrangement screen, transport, projects, tags, quick import.
 'use strict';
-const VERSION = 'v0.8.0';
+const VERSION = 'v0.8.1';
 const $ = id => document.getElementById(id);
 const COLORS = ['#7fd4e0', '#c3adff', '#ffad73', '#9be39b', '#ff8a80', '#f2c94c', '#f28ad0', '#a0b4ff'];
 const DEFAULT_COLOR = '#b8aec0';
@@ -53,6 +53,15 @@ const App = (() => {
     return { id: Media.uid('p'), name, bpm, bpb, rate, created: Date.now(), modified: Date.now(), tracks: [], tags: [], songStart: 0, marker: 0,
       loop: { on: false, start: 0, end: bpb * 4 }, sel: null, grid: 'flex', nextTrack: 1, nums: { T: 1, L: 1, G: 1 }, nextClip: 1, view: null, recordings: [], nextRec: 1, rec: { shown: null, ms: '' }, imports: [] };
   }
+  // audio that no project points to anymore (an undone import, a replaced warp): only undo still knew it,
+  // and a project that just opened has no undo history, so it goes
+  async function clearOrphans() {
+    try {
+      const keep = new Set(); for (const q of await DB.allProjects()) Media.filesOf(q).forEach(id => keep.add(id));
+      if (P) Media.filesOf(P).forEach(id => keep.add(id));
+      for (const f of await DB.allFiles()) if (!keep.has(f.id) && !f.partial) { await DB.deleteFile(f); files.delete(f.id); }
+    } catch (e) { console.warn('orphans', e); }
+  }
   async function openProject(p) {
     halt(); T.paused = false;
     if (DB.setCurrent) DB.setCurrent(p.id);
@@ -85,12 +94,13 @@ const App = (() => {
     for (const im of P.imports) if (!files.has(im.file)) { const f = await DB.getFile(im.file); if (f) files.set(im.file, f); }
     await Rec.recover(P);
     if (P.view) Object.assign(V, P.view);
-    selClip = null; selTrack = null; undoS.length = 0; redoS.length = 0; updateUndo();
+    selClip = null; selTrack = null; undoS.length = 0; redoS.length = 0; wallMsg = ''; updateUndo();
     try { localStorage.setItem('greddle_last', P.id); } catch (e) {}
     applyAll(); Engine.setClick(clickOn ? +$('mClickVol').value : 0);
     T.pos = startPoint();
     refreshLabels(); resize();
     if (typeof Rec !== 'undefined' && Rec.useProjectInput) Rec.useProjectInput(); // the input this project used last time
+    clearOrphans();
   }
   function refreshLabels() {
     $('bpmLabel').textContent = P.bpm + ' BPM';
@@ -1055,6 +1065,9 @@ const App = (() => {
 
   // ---------- undo / redo (within this session) ----------
   const undoS = [], redoS = [];
+  let wallMsg = '';
+  // after emptying the trash (or deleting for good) undo can't go back past that point: the audio is gone
+  function undoWall(msg) { undoS.length = 0; redoS.length = 0; wallMsg = msg; updateUndo(); }
   const snapshot = () => JSON.stringify({ tracks: P.tracks, tags: P.tags, nums: P.nums, loop: P.loop, songStart: P.songStart, items: [...P.recordings, ...P.imports].map(r => [r.id, r.start, r.trashed || 0]) });
   function remember() { if (!P) return; undoS.push(snapshot()); if (undoS.length > 80) undoS.shift(); redoS.length = 0; updateUndo(); }
   function updateUndo() { $('bUndo').classList.toggle('soon', !undoS.length); $('bRedo').classList.toggle('soon', !redoS.length); }
@@ -1066,7 +1079,7 @@ const App = (() => {
     for (const t of P.tracks) for (const c of t.clips) if (!files.has(c.file)) { const f = await DB.getFile(c.file); if (f) files.set(f.id, f); }
     selClip = null; selTrack = null; closePop(); afterEdit(); updateUndo();
   }
-  function undo() { if (!undoS.length) { toast('Nothing to undo'); return; } redoS.push(snapshot()); restore(undoS.pop()); toast('Undone'); }
+  function undo() { if (!undoS.length) { toast(wallMsg || 'Nothing to undo'); return; } redoS.push(snapshot()); restore(undoS.pop()); toast('Undone'); }
   function redo() { if (!redoS.length) { toast('Nothing to redo'); return; } undoS.push(snapshot()); restore(redoS.pop()); toast('Redone'); }
   function afterEdit() { applyAll(); renderHeads(); clampScroll(); restartIfPlaying(); draw(); dirty(); }
 
@@ -1208,7 +1221,7 @@ const App = (() => {
   $('bArr').onclick = () => arrangeMode(!AM.on);
   $('bGroup').onclick = () => groupSoloed();
   $('mExport').onclick = () => { $('menu').classList.add('hidden'); Export.open(); };
-  $('mClean').onclick = () => { $('menu').classList.add('hidden'); Export.cleanup(); };
+  if ($('mClean')) $('mClean').onclick = () => { $('menu').classList.add('hidden'); Export.cleanup(); };
   $('bFull').onclick = () => { AM.full = !AM.full; $('bFull').classList.toggle('on', AM.full); applyAll(); renderHeads(); draw(); };
   // drag a track (or a group with its tracks) by its grip; it can go into, inside and out of an open group
   function dragGrip(grip, t) {
@@ -1730,6 +1743,11 @@ const App = (() => {
     const est = await DB.estimate();
     storeLine(est);
     $('menu').classList.remove('hidden');
+    if (DB.isFolders) { // how much "Tidy up project file" would free
+      const n = $('mTidyNote'); n.classList.remove('hidden'); n.textContent = 'Looking at the project file…';
+      const mbs = b => b >= 1e9 ? (b / 1e9).toFixed(1) + ' GB' : (b / 1e6).toFixed(b < 1e7 ? 1 : 0) + ' MB';
+      Folders.tidyInfo(P.id).then(i => { n.textContent = i.none ? 'The project file is still being made.' : i.free < 1e6 ? 'Nothing to tidy yet.' : `About ${mbs(i.free)} can be freed.`; }).catch(() => { n.textContent = ''; });
+    }
   };
   document.querySelectorAll('[data-close]').forEach(b => b.onclick = () => $(b.dataset.close).classList.add('hidden'));
   $('mGrid').onchange = e => { P.grid = e.target.value; draw(); dirty(); };
@@ -1830,7 +1848,7 @@ const App = (() => {
   }
   start().catch(e => { busy(false); toast('Start failed: ' + e.message); console.error(e); });
 
-  return { lateCount: () => T.lateN || 0, isApp, saveBlob, saveWhere, longOk, tagPicker, setPreview: t => { preview = t; applyAll(); }, usedSet, isUsed, folderOf, usersOf, derive, newImport, placeImport, trashItem, newTagDialog, PLACE_ICON, EXPORT_ICON, timeFmt, drawCounter, renderRange, heardInMix, songEnd, selected: () => ({ clip: selClip, track: selTrack }), arrangeMode, AM, lanes, membersOf, groupOf, numStr, setRecsMode: on => { recsMode = on; applyAll(); }, audioRestart, trashRec, toggleClick: () => $('bClick').onclick(), clickOn: () => clickOn, pause: () => pause(), tagOf, recClip, shownRec, recName, recLoopLen, placeRec, applyAll, play, stop, halt, currentBeat, snap, startPoint, setRecording: on => { recording = on; recT = null; applyAll(); }, setSongGain: v => { songGain = v; applyAll(); }, draw: () => draw(), renderHeads: () => renderHeads(), updateBar: () => updateBar(), loop: () => loop(), renameTagDialog, REC_COLOR, newTrack,
+  return { undoWall, audioBusy: () => T.playing || recording, lateCount: () => T.lateN || 0, isApp, saveBlob, saveWhere, longOk, tagPicker, setPreview: t => { preview = t; applyAll(); }, usedSet, isUsed, folderOf, usersOf, derive, newImport, placeImport, trashItem, newTagDialog, PLACE_ICON, EXPORT_ICON, timeFmt, drawCounter, renderRange, heardInMix, songEnd, selected: () => ({ clip: selClip, track: selTrack }), arrangeMode, AM, lanes, membersOf, groupOf, numStr, setRecsMode: on => { recsMode = on; applyAll(); }, audioRestart, trashRec, toggleClick: () => $('bClick').onclick(), clickOn: () => clickOn, pause: () => pause(), tagOf, recClip, shownRec, recName, recLoopLen, placeRec, applyAll, play, stop, halt, currentBeat, snap, startPoint, setRecording: on => { recording = on; recT = null; applyAll(); }, setSongGain: v => { songGain = v; applyAll(); }, draw: () => draw(), renderHeads: () => renderHeads(), updateBar: () => updateBar(), loop: () => loop(), renameTagDialog, REC_COLOR, newTrack,
     remember, afterEdit, renderClip, clearRegion, envSlice, envAt, fader, volPos, fromPos, dbFmt, label, colorOf, repeatBtn, segBtns, gridMenu, gridName, barsTxt, _pieces: (a, b) => pieces(a, b).map(q => ({ t: q.t.name, i: q.i, within: q.within, n: q.n, beat: q.beat })), get P() { return P; }, V, T, files, toast, busy, placeImported, el, dialog, confirmDialog, textInput, spb: () => spb(), save, dirty };
 })();
 window.Greddle = App;

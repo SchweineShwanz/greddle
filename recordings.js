@@ -110,13 +110,15 @@ const Recs = (() => {
     S.placeBtn = el('button', { class: 'ib place', html: App.PLACE_ICON + ' Place' + (isRec() ? '' : ' ▾') });
     S.placeBtn.onclick = () => { const r = cur(); if (!r) { App.toast('Choose one first'); return; } if (isRec()) placeRec(r); else placeMenu(r, S.placeBtn); };
     const spacer = el('span', { style: 'flex:1' });
-    if (isRec()) bar.append(bk, S.folderBtn, S.tagBtn, S.sortBtn, spacer, S.placeBtn);
+    S.emptyBtn = el('button', { class: 'ib', style: 'color:#ff8a80;border-color:#ff8a8055', html: ICON.trash + ' Empty trash' });
+    S.emptyBtn.onclick = () => emptyTrash();
+    if (isRec()) bar.append(bk, S.folderBtn, S.tagBtn, S.sortBtn, spacer, S.placeBtn, S.emptyBtn);
     else {
       const add = el('button', { class: 'ib', html: ICON.add + ' Add files' });
       const inp = el('input', { type: 'file', accept: 'audio/*,.wav,.mp3,.m4a,.ogg,.flac,.aac', multiple: true, hidden: true });
       add.onclick = () => inp.click();
       inp.onchange = () => { const l = [...inp.files]; inp.value = ''; if (l.length) addFiles(l); };
-      bar.append(bk, S.folderBtn, S.tagBtn, S.sortBtn, spacer, add, inp, S.placeBtn);
+      bar.append(bk, S.folderBtn, S.tagBtn, S.sortBtn, spacer, add, inp, S.placeBtn, S.emptyBtn);
     }
     box.append(body, top, bar);
     gestures();
@@ -129,6 +131,7 @@ const Recs = (() => {
     S.tagBtn.textContent = `Tag: ${tg} ▾`;
     S.sortBtn.textContent = `Sort: ${S.sort} ▾`;
     S.placeBtn.style.display = S.folder === 'trash' ? 'none' : '';
+    S.emptyBtn.style.display = S.folder === 'trash' && list().length ? '' : 'none';
     S.heads.innerHTML = '';
     S.heads.style.transform = `translateY(${-S.sy}px)`;
     const l = list(), n = l.length;
@@ -302,27 +305,50 @@ const Recs = (() => {
       d.append(el('h3', { text: `Move ${App.label(r)} to the trash?` }), el('p', { class: 'note', style: 'font-size:14px', text: 'It is deleted for good after 7 days, unless you restore it from Folder: Trash.' }), el('div', { class: 'btnrow' }, c, y));
     });
   }
-  // from the trash, now: the file is gone for good (other projects using the same file are checked)
-  async function deleteForGood(r) {
-    const p = P(), all = await DB.allProjects(), fs = new Set([r.file, ...(r.derived || [])]), users = [];
-    for (const q of all.filter(q => q.id !== p.id)) {
-      const walk = t => { if (t.clips.some(c => fs.has(c.file))) users.push(`${q.name}: ${App.label(t)} ${t.name}`); (t.fused || []).forEach(walk); };
-      q.tracks.forEach(walk);
+  // from the trash, now: gone for good. Files another project still uses stay for that project.
+  const WALL = 'Can\'t undo past emptying the trash: that audio is gone.';
+  async function goneForGood(items) {
+    const p = P(), all = (await DB.allProjects()).filter(q => q.id !== p.id), ids = new Set(items.map(r => r.id));
+    p.recordings = p.recordings.filter(x => !ids.has(x.id)); p.imports = (p.imports || []).filter(x => !ids.has(x.id));
+    if (p.rec.shown && ids.has(p.rec.shown)) p.rec.shown = null;
+    const inUse = new Set(); for (const q of all) Media.filesOf(q).forEach(id => inUse.add(id));
+    Media.filesOf(p).forEach(id => inUse.add(id)); // the same audio under another entry here
+    let bytes = 0;
+    for (const r of items) for (const id of [r.file, ...(r.derived || [])]) {
+      if (inUse.has(id)) continue;
+      const f = await DB.getFile(id); if (f) { bytes += f.length * f.channels * 4; await DB.deleteFile(f); }
+      App.files.delete(id);
     }
+    App.undoWall(WALL);
+    if (ids.has(S.cur)) S.cur = null;
+    App.applyAll(); App.dirty(); App.draw(); paint();
+    return bytes;
+  }
+  const sizeOf = async items => { let b = 0; for (const r of items) for (const id of [r.file, ...(r.derived || [])]) { const f = App.files.get(id) || await DB.getFile(id); if (f) b += f.length * f.channels * 4; } return b; };
+  const mb = b => (b / 1048576).toFixed(b < 1e7 ? 1 : 0) + ' MB';
+  async function deleteForGood(r) {
+    const n = await sizeOf([r]);
     App.dialog((d, close) => {
       const y = el('button', { class: 'danger', text: 'Delete for good' });
-      y.onclick = async () => {
-        close();
-        if (r.kind === 'R') { p.recordings = p.recordings.filter(x => x !== r); if (p.rec.shown === r.id) p.rec.shown = null; }
-        else p.imports = p.imports.filter(x => x !== r);
-        const inUse = new Set(); for (const q of all.filter(q => q.id !== p.id)) { const walk = t => { t.clips.forEach(c => inUse.add(c.file)); (t.fused || []).forEach(walk); }; q.tracks.forEach(walk); [...(q.recordings || []), ...(q.imports || [])].forEach(x => inUse.add(x.file)); }
-        for (const id of fs) { if (inUse.has(id)) continue; const f = await DB.getFile(id); if (f) await DB.deleteFile(f); App.files.delete(id); }
-        App.applyAll(); App.dirty(); App.draw(); paint();
-        App.toast(`${App.label(r)} deleted for good`);
-      };
+      y.onclick = async () => { close(); await goneForGood([r]); App.toast(`${App.label(r)} deleted for good`); };
       const c = el('button', { text: 'Cancel' }); c.onclick = close;
       d.append(el('h3', { text: `Delete ${App.label(r)} for good?` }),
-        el('p', { class: 'note', style: 'font-size:14px', text: users.length ? `Another project still uses this file (${users.join(', ')}), so the file stays for that project; only this entry goes.` : 'The audio file is deleted from this phone. This can\'t be undone.' }),
+        el('p', { class: 'note', style: 'font-size:14px;margin:0 0 8px', text: `Its audio is deleted (${mb(n)}). This can't be undone, and Undo can't go back past this point anymore.` }),
+        el('div', { class: 'btnrow' }, c, y));
+    });
+  }
+  async function emptyTrash() {
+    const items = all().filter(r => r.trashed);
+    if (!items.length) return;
+    const n = await sizeOf(items), what = isRec() ? 'recording' : 'import';
+    App.dialog((d, close) => {
+      const y = el('button', { class: 'danger', text: 'Empty trash' });
+      y.onclick = async () => { close(); App.busy(true, 'Emptying the trash…'); await goneForGood(items); App.busy(false); App.toast(`Trash emptied: ${items.length} ${what}${items.length > 1 ? 's' : ''} deleted for good`); };
+      const c = el('button', { text: 'Cancel' }); c.onclick = close;
+      const p = t => el('p', { class: 'note', style: 'font-size:14px;margin:0 0 8px', text: t });
+      d.append(el('h3', { text: 'Empty the trash?' }),
+        p(`${items.length} ${what}${items.length > 1 ? 's' : ''} in this trash ${items.length > 1 ? 'are' : 'is'} deleted for good, with ${items.length > 1 ? 'their' : 'its'} audio (${mb(n)}).`),
+        p('This can\'t be undone. Undo can\'t go back past this point anymore: steps from before emptying the trash are gone too.'),
         el('div', { class: 'btnrow' }, c, y));
     });
   }

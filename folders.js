@@ -298,9 +298,13 @@ const Folders = (() => {
     if (!projects.has(id)) return;
     if (!(await openM(m, id))) {
       if (Date.now() - (m.failAt || 0) < 60000) return; // tried a moment ago: not again right away
+      if (m.noRoom) return;
       const big = needed(id).length > 0;
+      // enough room? the safety copy needs about as much as the project's audio
+      let want = 0; for (const fid of needed(id)) { const x = files.get(fid); want += x.meta.length * x.meta.channels * 4; }
+      try { const fr = (await FS().freeSpace()).free; if (fr && want > fr * 0.9) { m.noRoom = true; if (id === current) App.toast('Not enough room for this project\'s safety copy (project file). Free some space and open the project again.'); return; } } catch (er) {}
       if (big && id === current) App.toast('Making this project\'s safety copy in the background…');
-      try { await rewrite(id, m); } catch (er) { m.failAt = Date.now(); throw er; }
+      try { await rewrite(id, m, null, true); } catch (er) { m.failAt = Date.now(); throw er; }
       if (big && id === current) App.toast('Safety copy of this project is ready');
       return;
     }
@@ -334,7 +338,9 @@ const Folders = (() => {
   }
 
   // writes a fresh project file from the old one (what's still used) and the WAV files, checks it, swaps
-  async function rewrite(id, m, onProgress) {
+  // in the background it gives way: while you play or record it waits
+  const calm = async () => { while (App.audioBusy && App.audioBusy()) await new Promise(r => setTimeout(r, 1000)); };
+  async function rewrite(id, m, onProgress, background) {
     const e = projects.get(id), dir = e.dir, MAIN = `${dir}/${MF}`, NEW = `${dir}/${MF}.new`, OLD = `${dir}/${MF}.old`;
     const old = blank({}), hasOld = await scanFile(MAIN, old);
     const n = blank({}); n.size = RH;
@@ -353,6 +359,7 @@ const Folders = (() => {
       if (hasOld && old.orig.has(fid)) { await copyRec(old.orig.get(fid)); tick(x.meta.length * x.meta.channels * 4); continue; }
       const have = hasOld ? old.chunks.get(fid) : null;
       for (let i = 0; i < x.meta.chunks; i++) {
+        if (background) await calm();
         const r = have && have.get(i);
         if (r && r.pl === pieceBytes(x.meta, i)) await copyRec(r); else await pieceFromWav(n, NEW, fid, x, i);
         tick(pieceBytes(x.meta, i));

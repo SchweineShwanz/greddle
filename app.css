@@ -225,3 +225,4 @@ body.arranging #bar #bStop{display:none}
 .dlg-body p{margin:0 0 8px}
 /* the first moment on start: nothing shown until the screen has its final size */
 body.starting #main,body.starting #bar{visibility:hidden}
+#mTidyNote{font-size:11px;margin:-4px 0 0}
