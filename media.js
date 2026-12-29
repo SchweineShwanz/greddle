@@ -6,8 +6,8 @@ const Media = (() => {
 
   // Writes audio into storage piece by piece, so even very long files never sit in memory whole.
   class Writer {
-    constructor(name, rate, channels, source) {
-      this.f = { id: uid('f'), name, rate, channels, length: 0, chunkFrames: Math.round(rate * CHUNK_SEC), chunks: 0, created: Date.now(), source: source || 'import' };
+    constructor(name, rate, channels, source, id) {
+      this.f = { id: id || uid('f'), name, rate, channels, length: 0, chunkFrames: Math.round(rate * CHUNK_SEC), chunks: 0, created: Date.now(), source: source || 'import' };
       this.buf = Array.from({ length: channels }, () => new Float32Array(this.f.chunkFrames));
       this.fill = 0;
       this.mn = []; this.mx = []; this.plo = 0; this.phi = 0; this.pc = 0;
@@ -48,9 +48,9 @@ const Media = (() => {
     }
   }
 
-  async function fromAudioBuffer(buf, name, source, forceMono) {
+  async function fromAudioBuffer(buf, name, source, forceMono, id) {
     const chs = forceMono ? 1 : Math.min(2, buf.numberOfChannels);
-    const w = new Writer(name, buf.sampleRate, chs, source);
+    const w = new Writer(name, buf.sampleRate, chs, source, id);
     const data = [];
     for (let c = 0; c < chs; c++) data.push(buf.getChannelData(c));
     const step = w.f.chunkFrames;
@@ -100,9 +100,9 @@ const Media = (() => {
     }
     return out;
   }
-  async function wavStream(file, info, name, onProgress) {
+  async function wavStream(file, info, name, onProgress, id) {
     const bpf = info.channels * info.bits / 8, total = Math.floor(info.size / bpf);
-    const w = new Writer(name, info.rate, Math.min(2, info.channels), 'import');
+    const w = new Writer(name, info.rate, Math.min(2, info.channels), 'import', id);
     const block = info.rate * 5;
     for (let f = 0; f < total; f += block) {
       const n = Math.min(block, total - f);
@@ -113,16 +113,23 @@ const Media = (() => {
     return await w.finish();
   }
 
-  // Import any audio file the phone can read. Returns the stored file record.
-  async function importFile(file, onProgress) {
+  // Import any audio file the phone can read. Returns the stored file record. In the app the file you
+  // picked is also kept as it is (an MP3 stays an MP3) in the project's hidden project file.
+  // asId: bring an import back from that kept original, under its old id.
+  async function importFile(file, onProgress, asId) {
     const name = file.name.replace(/\.[^.]+$/, '');
     const rate = Engine.rate();
+    let f = null;
     try {
       const info = await wavInfo(file);
-      if (info && info.rate === rate && [1, 3].includes(info.format) && [8, 16, 24, 32, 64].includes(info.bits)) return await wavStream(file, info, name, onProgress);
-    } catch (e) { /* fall back to the phone's decoder */ }
-    const buf = await Engine.decode(await file.arrayBuffer()); // converts to the project's sample rate
-    return await fromAudioBuffer(buf, name, 'import');
+      if (info && info.rate === rate && [1, 3].includes(info.format) && [8, 16, 24, 32, 64].includes(info.bits)) f = await wavStream(file, info, name, onProgress, asId);
+    } catch (e) { f = null; /* fall back to the phone's decoder */ }
+    if (!f) {
+      const buf = await Engine.decode(await file.arrayBuffer()); // converts to the project's sample rate
+      f = await fromAudioBuffer(buf, name, 'import', false, asId);
+    }
+    if (!asId && DB.keepOriginal) { try { await DB.keepOriginal(f.id, file); } catch (e) { console.warn('original not kept', e); } }
+    return f;
   }
 
   // Read a stored file (or part of it) back into one AudioBuffer, for editing screens.

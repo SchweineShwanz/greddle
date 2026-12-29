@@ -1,6 +1,6 @@
 // Greddle - arrangement screen, transport, projects, tags, quick import.
 'use strict';
-const VERSION = 'v0.7.4';
+const VERSION = 'v0.8.0';
 const $ = id => document.getElementById(id);
 const COLORS = ['#7fd4e0', '#c3adff', '#ffad73', '#9be39b', '#ff8a80', '#f2c94c', '#f28ad0', '#a0b4ff'];
 const DEFAULT_COLOR = '#b8aec0';
@@ -56,13 +56,13 @@ const App = (() => {
   async function openProject(p) {
     halt(); T.paused = false;
     if (DB.setCurrent) DB.setCurrent(p.id);
+    Engine.init(p.rate); // first: audio brought back from the project file is decoded at the project rate
     if (DB.isFolders) { // every file this project uses belongs in its own folder
       const r = await Folders.repair(p);
       if (r.changed) await DB.putProject(p);
       if (r.restored) setTimeout(() => toast(`${r.restored} audio file${r.restored > 1 ? 's' : ''} brought into this project's folder`), 600);
       if (r.missing.length) setTimeout(() => toast(`${r.missing.length} audio file${r.missing.length > 1 ? 's are' : ' is'} missing from this project (shown as "file missing")`), 1800);
     }
-    Engine.init(p.rate);
     files.clear();
     const ids = new Set();
     p.tracks.forEach(t => t.clips.forEach(c => ids.add(c.file)));
@@ -669,7 +669,7 @@ const App = (() => {
       const before = usedSet();
       remember(); P.tracks = P.tracks.filter(x => x !== t); closePop(); applyAll(); renderHeads(); restartIfPlaying(); draw(); dirty();
       const after = usedSet(), freed = [...P.recordings, ...P.imports].filter(it => !it.trashed && isUsed(it, before) && !isUsed(it, after));
-      if (!freed.length) { toast(label(t) + ' deleted'); return; }
+      if (!freed.length) { toast(label(t) + ' deleted · Undo brings it back'); return; }
       dialog((d, close) => {
         const keep = el('button', { class: 'primary', text: 'Keep in Archive' }); keep.onclick = () => { close(); toast(label(t) + ' deleted. ' + freed.map(label).join(', ') + ' stay' + (freed.length === 1 ? 's' : '') + ' in the Archive.'); };
         const tr = el('button', { class: 'danger', text: 'Move to trash' }); tr.onclick = () => { close(); freed.forEach(it => trashItem(it, true)); toast(`${label(t)} deleted. ${freed.map(label).join(', ')} moved to the trash (deleted for good after 7 days).`); };
@@ -1596,8 +1596,8 @@ const App = (() => {
         d.append(el('h3', { text: 'Rename project' }), i, el('div', { class: 'btnrow' }, c, ok));
       })),
       b('Duplicate', async () => { const full = await DB.getProject(p.id); full.id = Media.uid('p'); full.name += ' (copy)'; full.created = full.modified = Date.now(); await DB.putProject(full); showProjects(); }),
-      b('Export backup', async () => { const full = await DB.getProject(p.id); await exportBackup(full); }),
-      b('Delete', () => confirmDialog('Delete project?', `“${p.name}” will be removed. Audio that no other project uses is removed too. This can't be undone.`, 'Delete', async () => {
+      b('Back up', async () => { const full = await DB.getProject(p.id); await exportBackup(full); }),
+      b('Delete', () => confirmDialog('Delete project for good?', `“${p.name}” is deleted with all its recordings, imports and bounces` + (DB.isFolders ? ', and its folder with its project file and exports.' : '.') + ` This can't be undone. A backup keeps a copy you can restore.`, 'Delete for good', async () => {
         await DB.deleteProject(p.id);
         const rest = await DB.allProjects(), used = new Set();
         rest.forEach(q => { q.tracks.forEach(t => t.clips.forEach(c => used.add(c.file))); (q.recordings || []).forEach(r => used.add(r.file)); });
@@ -1665,6 +1665,43 @@ const App = (() => {
     }
   }
 
+  // the storage line in the menu
+  function storeLine(est) {
+    const t = $('mStore'); t.innerHTML = '';
+    if (!est) return;
+    const mbs = b => b >= 1e9 ? (b / 1e9).toFixed(1) + ' GB' : Math.round(b / 1e6) + ' MB';
+    if (est.free != null) {
+      t.append('Projects folder: ', el('b', { text: est.folder || 'Greddle' }), el('br'),
+        `${mbs(est.usage)} used · ${mbs(est.free)} free · about ${Math.floor(est.free / (P.rate * 8 * 60))} min of stereo recording`);
+    } else t.append(`Browser storage: ${mbs(est.usage)} used by Greddle` + (est.quota ? ` · ${mbs(Math.max(0, est.quota - est.usage))} free` : ''));
+  }
+  // "Tidy up project file": first what it does, then how much it frees, then the work
+  async function tidyDialog() {
+    busy(true, 'Looking at the project file…');
+    let info; try { await save(); info = await Folders.tidyInfo(P.id); } catch (e) { info = { none: true }; }
+    busy(false);
+    const mbs = b => b >= 1e9 ? (b / 1e9).toFixed(1) + ' GB' : (b / 1e6).toFixed(b < 1e7 ? 1 : 0) + ' MB';
+    dialog((d, close) => {
+      const go = el('button', { class: 'primary', text: 'Tidy up' }), c = el('button', { text: 'Cancel' });
+      c.onclick = close;
+      const nothing = info.none || info.free < 1e6;
+      if (nothing) go.disabled = true;
+      go.onclick = async () => {
+        close(); busy(true, 'Tidying up the project file…');
+        try {
+          const r = await Folders.tidy(P.id, q => busy(true, `Tidying up the project file… ${Math.round(q * 100)}%`));
+          busy(false); toast(`Project file tidied up: ${mbs(r.before)} → ${mbs(r.after)}`);
+        } catch (e) { busy(false); dialog((d2, close2) => { const ok = el('button', { class: 'primary', text: 'OK' }); ok.onclick = close2; d2.append(el('h3', { text: 'Tidying up stopped' }), el('p', { class: 'note', style: 'font-size:14px', text: (e.message || String(e)) + ' Nothing was lost.' }), el('div', { class: 'btnrow' }, ok)); }); }
+      };
+      const p = t => el('p', { class: 'note', style: 'font-size:14px;margin:0 0 8px', text: t });
+      d.append(el('h3', { text: 'Tidy up project file' }),
+        p('Every project folder has a hidden project file: a safety copy of the whole project in one file. If audio goes missing, Greddle brings it back from there when you open the project.'),
+        p('Greddle only ever adds to it, so it keeps audio you have since deleted. Tidying up writes a new one without that. Your current project file stays in use until the new one is complete and checked. Big projects can take a few minutes.'),
+        p(info.none ? 'The project file of this project is still being made. Try again in a moment.' : nothing ? `The project file is ${mbs(info.size)} and there's nothing worth tidying yet.` : `The project file is ${mbs(info.size)}. Tidying up frees about ${mbs(info.free)}.`),
+        el('div', { class: 'btnrow' }, c, go));
+    });
+  }
+
   // ---------- buttons and menu ----------
   for (let n = 2; n <= 7; n++) $('mMeas').append(el('option', { value: n, text: n + '/4' }));
   $('verLabel').textContent = 'Greddle ' + VERSION + (isApp ? ' · app' : '');
@@ -1685,14 +1722,13 @@ const App = (() => {
   $('rDrop').onclick = () => { const r = $('rDrop').getBoundingClientRect(); recMenu(r.right + 4, r.top); };
   $('rNum').onclick = () => Recs.open('rec');
   $('rPlace').onclick = () => { const r = shownRec(); if (r && !Rec.live()) placeRec(r); };
-  $('mGroup').onclick = () => { $('menu').classList.add('hidden'); groupSoloed(); };
   $('mAudio').onclick = () => { $('menu').classList.add('hidden'); Rec.settings(); };
   $('rMs').onclick = () => { remember(); P.rec.ms = P.rec.ms === '' ? 'm' : P.rec.ms === 'm' ? 's' : ''; recT = null; applyAll(); renderHeads(); draw(); dirty(); };
   $('bMenu').onclick = async () => {
     if (Rec.live()) await Rec.stop();
     closePop(); refreshLabels();
     const est = await DB.estimate();
-    $('mStore').textContent = est ? (est.free != null ? `Projects folder: ${(est.usage / 1e6).toFixed(0)} MB used · ${(est.free / 1e9).toFixed(1)} GB free · about ${Math.floor(est.free / (P.rate * 8 * 60))} min of stereo recording left.` : `Stored on this phone: ${(est.usage / 1e6).toFixed(0)} MB used by Greddle.`) : '';
+    storeLine(est);
     $('menu').classList.remove('hidden');
   };
   document.querySelectorAll('[data-close]').forEach(b => b.onclick = () => $(b.dataset.close).classList.add('hidden'));
@@ -1707,7 +1743,12 @@ const App = (() => {
   $('mImpAdv').onclick = () => $('fileAdv').click();
   $('fileAdv').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) { $('menu').classList.add('hidden'); AdvImport.open(f); } };
   $('mProjects').onclick = showProjects;
-  if (isApp) { $('mFolder').classList.remove('hidden'); $('mFolder').onclick = () => confirmDialog('Choose another projects folder?', 'Greddle will use the folder you pick from now on, for example one on your SD card. Projects in the current folder stay where they are; you can copy them over with your file manager.', 'Choose folder', async () => { await save(); await Folders.changeFolder(); location.reload(); }); }
+  function folderButtons() {
+    if (!DB.isFolders) return;
+    $('mFolder').classList.remove('hidden'); $('mTidy').classList.remove('hidden');
+    $('mFolder').onclick = async () => { $('menu').classList.add('hidden'); await save(); await Folders.idle(P.id); if (await Folders.changeFolder()) { busy(true, 'Opening your projects…'); location.reload(); } };
+    $('mTidy').onclick = () => { $('menu').classList.add('hidden'); tidyDialog(); };
+  }
   $('mBackup').onclick = async () => { await save(); exportBackup(P); };
   $('pNew').onclick = newProjectDialog;
   $('pImport').onclick = () => $('backupIn').click();
@@ -1756,10 +1797,23 @@ const App = (() => {
   });
 
   // ---------- start ----------
+  // the screen settles (full screen, landscape) during the first moments; show Greddle only after that
+  function settled() {
+    return new Promise(res => {
+      let w = innerWidth, h = innerHeight, same = 0, n = 0;
+      const tick = () => {
+        n++;
+        if (innerWidth === w && innerHeight === h) same++; else { same = 0; w = innerWidth; h = innerHeight; }
+        if ((same >= 8 && (!isApp || innerWidth > innerHeight)) || n > 120) res(); else requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    });
+  }
   async function start() {
     busy(true, 'Opening Greddle…');
     await Promise.resolve();
-    if (isApp && window.Capacitor.Plugins.GreddleFS) DB.use(await Folders.start(DB.idb)); // the app: real project folders
+    settled().then(() => { document.body.classList.remove('starting'); window.dispatchEvent(new Event('resize')); });
+    if (isApp && window.Capacitor.Plugins.GreddleFS) { DB.use(await Folders.start(DB.idb)); folderButtons(); } // the app: real project folders
     await DB.open(); DB.persist();
     let p = null;
     try { const last = localStorage.getItem('greddle_last'); if (last) p = await DB.getProject(last); } catch (e) {}
@@ -1770,6 +1824,7 @@ const App = (() => {
     }
     await openProject(p);
     busy(false); updateBar(); wake();
+    if (DB.isFolders && Folders.restoredJson.length) setTimeout(() => toast(`Project data brought back from the project file: ${Folders.restoredJson.join(', ')}`), 3000);
     EditClip.restoreSaved();
     if (!isApp && 'serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
   }

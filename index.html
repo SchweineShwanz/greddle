@@ -9,7 +9,7 @@
 <link rel="icon" href="icon-192.png">
 <link rel="stylesheet" href="app.css">
 </head>
-<body>
+<body class="starting">
 <div id="app">
   <div id="main">
     <div id="left">
@@ -56,24 +56,25 @@
         <label class="sl"><span>Metronome</span><input type="range" id="mClickVol" min="0" max="1.5" step="0.01" value="0.6"></label>
         <button id="mBars">Insert or remove bars…</button>
         <button id="mAudio">Audio settings…</button>
-        <button id="mGroup">Group soloed tracks</button>
-        <button id="mExport"><svg viewBox="0 0 18 18" class="pl"><path d="M9 12V3M5 7l4-4 4 4M3 11v4h12v-4"/></svg> Export audio…</button>
-        <button id="mClean">Delete unused audio files…</button>
       </section>
-      <section><h2>Import</h2>
-        <button id="mImpMarker">Import at marker</button>
+      <section><h2>Import and export</h2>
         <button id="mImpStart">Import at start</button>
+        <button id="mImpMarker">Import at marker</button>
         <button id="mImpAdv">Advanced import…</button>
-        <p class="note">You can pick several files at once. Each gets its own track.</p>
+        <p class="note">Pick several files at once: each gets its own track. Everything you import also lands in the Imports list.</p>
         <input type="file" id="fileIn" accept="audio/*,.wav,.mp3,.m4a,.ogg,.flac,.aac" multiple hidden>
         <input type="file" id="fileAdv" accept="audio/*,.wav,.mp3,.m4a,.ogg,.flac,.aac" hidden>
+        <div class="mline"></div>
+        <button id="mExport" class="exp"><svg viewBox="0 0 18 18" class="pl"><path d="M9 12V3M5 7l4-4 4 4M3 11v4h12v-4"/></svg> Export audio…</button>
       </section>
-      <section><h2>Project</h2>
-        <div class="row"><span>Name</span><span id="mName"></span></div>
+      <section><h2>Project <span class="sub" id="mName"></span></h2>
         <button id="mProjects">Projects…</button>
-        <button id="mBackup">Export backup of this project</button>
-        <button id="mFolder" class="hidden">Projects folder…</button>
+        <button id="mBackup">Back up this project</button>
+        <div class="mline"></div>
         <p class="note" id="mStore"></p>
+        <button id="mFolder" class="hidden"><svg viewBox="0 0 18 18" class="pl"><path d="M2 5h5l1.5 2H16v7.5H2z"/></svg> Projects folder…</button>
+        <button id="mTidy" class="hidden">Tidy up project file…</button>
+        <button id="mClean" class="del">Delete unused audio files…</button>
       </section>
     </div>
   </div>

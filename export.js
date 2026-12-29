@@ -205,16 +205,18 @@ const Export = (() => {
     const used = await usedFiles(), files = await DB.allFiles();
     const unused = files.filter(f => !used.has(f.id));
     App.busy(false);
-    if (!unused.length) { App.toast('No unused audio files. Everything is in use.'); return; }
     const mb = f => f.length * f.channels * 4 / 1048576, total = unused.reduce((s, f) => s + mb(f), 0);
     App.dialog((d, close) => {
-      const list = el('div', { style: 'max-height:150px;overflow-y:auto;font-size:12px;color:#ab9fb2;display:flex;flex-direction:column;gap:2px' });
+      const p = t => el('p', { class: 'note', style: 'font-size:14px;margin:0 0 8px', text: t });
+      const c = el('button', { text: unused.length ? 'Cancel' : 'Close' }); c.onclick = close;
+      d.append(el('h3', { text: 'Delete unused audio files' }),
+        p('Greddle keeps every audio file until you decide otherwise: leftovers of undone imports, old warps, bounces you replaced. This looks through all your projects for audio files that no clip, recording, import or fused original uses anymore, and deletes them to free space.'));
+      if (!unused.length) { d.append(p('Right now every audio file is in use, so there\'s nothing to delete.'), el('div', { class: 'btnrow' }, c)); return; }
+      const list = el('div', { style: 'max-height:120px;overflow-y:auto;font-size:12px;color:#ab9fb2;display:flex;flex-direction:column;gap:2px;margin-bottom:8px' });
       unused.sort((a, b) => mb(b) - mb(a)).forEach(f => list.append(el('div', { text: `${f.name} · ${(f.length / f.rate).toFixed(1)} s · ${mb(f).toFixed(1)} MB` })));
       const del = el('button', { class: 'danger', text: `Delete ${unused.length} file${unused.length > 1 ? 's' : ''}` });
       del.onclick = async () => { close(); App.busy(true, 'Deleting…'); for (const f of unused) { await DB.deleteFile(f); App.files.delete(f.id); } App.busy(false); App.toast(`${unused.length} unused file${unused.length > 1 ? 's' : ''} deleted (${total.toFixed(1)} MB)`); };
-      const c = el('button', { text: 'Cancel' }); c.onclick = close;
-      d.append(el('h3', { text: 'Delete unused audio files' }),
-        el('p', { class: 'note', style: 'font-size:14px', text: `${unused.length === 1 ? "This file is" : "These " + unused.length + " files are"} used by no clip, recording, import or fused original in any project (${total.toFixed(1)} MB). Leftovers from undone imports, old warps or bounces. They can't be brought back.` }),
+      d.append(p(`${unused.length === 1 ? 'This file is' : 'These ' + unused.length + ' files are'} unused (${total.toFixed(1)} MB). Deleted files are gone for good.` + (DB.isFolders ? ' Their safety copy inside a project file goes when you tidy up that project file.' : '')),
         list, el('div', { class: 'btnrow' }, c, del));
     });
   }

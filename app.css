@@ -215,3 +215,13 @@ body.arranging #bar #bStop{display:none}
 #rPlace{width:auto;padding:0 12px 0 10px;gap:6px;display:flex;align-items:center;background:#ff8a80;border:0;color:#2a0f0d;font-weight:800;font-size:13px;height:36px;box-shadow:0 2px 8px rgba(0,0,0,.35)}
 #rPlace svg{stroke:#2a0f0d}
 #dlg button small.sub{display:block;font-size:10px;font-weight:500;opacity:.75;margin-top:1px}
+/* menu v3 */
+.mgrid .mline{height:1px;background:var(--line);margin:2px 0;flex:none}
+.mgrid button.del{color:#ffb3ab}
+.mgrid button.exp{border-color:var(--play)}
+#mStore{font-size:11px;line-height:1.4;margin:0}
+#mStore b{color:var(--txt,#f2edf4)}
+.mgrid h2 .sub{font-weight:500}
+.dlg-body p{margin:0 0 8px}
+/* the first moment on start: nothing shown until the screen has its final size */
+body.starting #main,body.starting #bar{visibility:hidden}

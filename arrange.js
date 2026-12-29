@@ -31,7 +31,7 @@ const Arrange = (() => {
     return box;
   }
   function row(t, end, member) {
-    const r = el('div', { class: 'arow', style: `display:flex;align-items:center;gap:8px;height:46px;padding:0 10px;border-bottom:1px solid #3b3042;${member ? 'padding-left:28px;background:#1b1420;' : ''}` });
+    const r = el('div', { class: 'arow', style: `display:flex;align-items:center;gap:8px;height:46px;padding:0 10px 0 26px;border-bottom:1px solid #3b3042;${member ? 'padding-left:44px;background:#1b1420;' : ''}` });
     r.dataset.id = t.id;
     const h = el('button', { class: 'ahandle', style: `width:76px;flex:none;height:36px;font-weight:800;white-space:nowrap;padding:0 4px;color:${App.colorOf(t)};touch-action:none;${member ? 'opacity:.7' : ''}`, text: (member ? '' : '⋮⋮ ') + App.label(t) });
     if (!member) grab(h, r);
