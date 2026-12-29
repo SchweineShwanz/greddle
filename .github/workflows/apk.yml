@@ -365,15 +365,27 @@ jobs:
               }
           }
           '''.replace('package PKG;', f'package {pkg};', 1))
-          # Greddle's own icon in every size
+          # Greddle's own icon in every size: an adaptive icon (dark background + the grid, sized for the
+          # launcher's mask) and full-square PNGs for older Android versions
           src = Image.open('../icon-512.png').convert('RGBA')
-          shutil.rmtree(f'{app}/src/main/res/mipmap-anydpi-v26', ignore_errors=True)
+          art = src.crop((87, 87, 426, 426))
+          res = f'{app}/src/main/res'
           for d, px in (('mdpi', 48), ('hdpi', 72), ('xhdpi', 96), ('xxhdpi', 144), ('xxxhdpi', 192)):
-              out = f'{app}/src/main/res/mipmap-{d}'
+              out = f'{res}/mipmap-{d}'
               os.makedirs(out, exist_ok=True)
               ic = src.resize((px, px), Image.LANCZOS)
-              for n in ('ic_launcher.png', 'ic_launcher_round.png', 'ic_launcher_foreground.png'):
-                  ic.save(f'{out}/{n}')
+              ic.save(f'{out}/ic_launcher.png'); ic.save(f'{out}/ic_launcher_round.png')
+              fg_px = px * 108 // 48
+              fg = Image.new('RGBA', (fg_px, fg_px), (0, 0, 0, 0))
+              a = int(fg_px * 0.50)
+              fg.paste(art.resize((a, a), Image.LANCZOS), ((fg_px - a) // 2, (fg_px - a) // 2))
+              fg.save(f'{out}/ic_launcher_foreground.png')
+          os.makedirs(f'{res}/mipmap-anydpi-v26', exist_ok=True)
+          xml = '<?xml version="1.0" encoding="utf-8"?>\n<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">\n    <background android:drawable="@color/ic_launcher_background"/>\n    <foreground android:drawable="@mipmap/ic_launcher_foreground"/>\n</adaptive-icon>\n'
+          for n in ('ic_launcher.xml', 'ic_launcher_round.xml'):
+              open(f'{res}/mipmap-anydpi-v26/{n}', 'w').write(xml)
+          os.makedirs(f'{res}/values', exist_ok=True)
+          open(f'{res}/values/ic_launcher_background.xml', 'w').write('<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="ic_launcher_background">#17111A</color>\n</resources>\n')
           # version: 0.7.<build number>, so every build installs as an update
           g = f'{app}/build.gradle'
           s = open(g).read()
