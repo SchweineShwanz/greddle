@@ -14,7 +14,7 @@ const Export = (() => {
     const p = P(), sel = App.selected();
     const selClip = sel.clip && sel.clip.clip ? sel.clip : null;
     const selTrack = sel.track && sel.track !== 'empty' && sel.track.kind !== 'G' ? sel.track : (selClip ? selClip.track : null);
-    if (!cfg.rate) cfg.rate = p.rate;
+    cfg.edits = true; cfg.bits = 24; cfg.rate = Engine.rate(); // always opens on: with edits, 24 bit, project rate
     App.dialog((d, close) => {
       const body = el('div', { style: 'display:flex;flex-direction:column;gap:6px' });
       const seg = (opts, cur, on) => segRow(opts, cur, v => { on(v); paint(); });
@@ -41,7 +41,7 @@ const Export = (() => {
       const go = el('button', { class: 'primary', text: 'Export' });
       go.onclick = () => { saveCfg(); close(); run(selClip, selTrack); };
       const c = el('button', { text: 'Cancel' }); c.onclick = close;
-      d.append(el('h3', { text: 'Export audio' }), body, el('p', { class: 'note', text: 'Saved as WAV to your Downloads folder.' }), el('div', { class: 'btnrow' }, c, go));
+      d.append(el('h3', { text: 'Export audio' }), body, el('p', { class: 'note', text: 'Saved as WAV to ' + App.saveWhere() + '.' }), el('div', { class: 'btnrow' }, c, go));
     });
   }
 
@@ -127,10 +127,8 @@ const Export = (() => {
     e.setUint32(0, 0x06054b50, true); e.setUint16(8, entries.length, true); e.setUint16(10, entries.length, true); e.setUint32(12, size, true); e.setUint32(16, off, true);
     return new Blob([...parts, ...central, new Uint8Array(e.buffer)], { type: 'application/zip' });
   }
-  function download(blob, name) {
-    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name;
-    document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000);
-  }
+  function download(blob, name) { return App.saveBlob(blob, name); }
+
   // above 0 dB: ask before saving
   function clipCheck(pk) {
     if (pk <= 1.0001) return Promise.resolve('keep');
@@ -181,10 +179,10 @@ const Export = (() => {
       if (choice === 'lower') { const k = 0.999 / pk; files.forEach(f => f.chs.forEach(c => { for (let i = 0; i < c.length; i++) c[i] *= k; })); }
       App.busy(true, 'Writing the file…');
       await new Promise(r => setTimeout(r, 30));
-      if (files.length === 1) download(new Blob([wav(files[0].chs, cfg.rate, cfg.bits)], { type: 'audio/wav' }), files[0].name + '.wav');
-      else download(zip(files.map(f => ({ name: f.name + '.wav', data: wav(f.chs, cfg.rate, cfg.bits) }))), base + ' arrangement.zip');
+      if (files.length === 1) await download(new Blob([wav(files[0].chs, cfg.rate, cfg.bits)], { type: 'audio/wav' }), files[0].name + '.wav');
+      else await download(zip(files.map(f => ({ name: f.name + '.wav', data: wav(f.chs, cfg.rate, cfg.bits) }))), base + ' arrangement.zip');
       App.busy(false);
-      App.toast(files.length === 1 ? 'Exported to your Downloads' : `${files.length} tracks exported as one .zip to your Downloads`);
+      App.toast(files.length === 1 ? 'Exported to ' + App.saveWhere() : `${files.length} tracks exported as one .zip to ${App.saveWhere()}`);
     } catch (e) { App.busy(false); App.toast('Export failed: ' + e.message); }
   }
   const $busy = t => { const b = document.getElementById('busyText'); if (b) b.textContent = t; };
@@ -233,7 +231,7 @@ const Export = (() => {
       paint();
       const go = el('button', { class: 'primary', text: 'Export' }); go.onclick = () => { close(); writeFile(f0, name, from || 0, o); };
       const c = el('button', { text: 'Cancel' }); c.onclick = close;
-      d.append(el('h3', { text: 'Export ' + name }), body, el('p', { class: 'note', text: '24 bit at the project rate is an exact copy. Saved as WAV to your Downloads folder.' }), el('div', { class: 'btnrow' }, c, go));
+      d.append(el('h3', { text: 'Export ' + name }), body, el('p', { class: 'note', text: '24 bit at the project rate is an exact copy. Saved as WAV to ' + App.saveWhere() + '.' }), el('div', { class: 'btnrow' }, c, go));
     }, true);
   }
   async function writeFile(f, name, from, o) {
@@ -244,9 +242,9 @@ const Export = (() => {
       const buf = await Media.readRange(f, a, f.length - a);
       let chs = []; for (let c = 0; c < buf.numberOfChannels; c++) chs.push(buf.getChannelData(c));
       if (buf.sampleRate !== o.rate) { $busy('Converting the sample rate…'); chs = await resample(chs, buf.sampleRate, o.rate); }
-      download(new Blob([wav(chs, o.rate, o.bits)], { type: 'audio/wav' }), `${safe(p.name)} ${stamp()} ${safe(name)}.wav`);
+      await download(new Blob([wav(chs, o.rate, o.bits)], { type: 'audio/wav' }), `${safe(p.name)} ${stamp()} ${safe(name)}.wav`);
       App.busy(false);
-      App.toast(`Exported to your Downloads (${o.bits} bit, ${o.rate / 1000} kHz)`);
+      App.toast(`Exported to ${App.saveWhere()} (${o.bits} bit, ${o.rate / 1000} kHz)`);
     } catch (e) { App.busy(false); App.toast('Export failed: ' + e.message); }
   }
 

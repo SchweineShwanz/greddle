@@ -1,6 +1,6 @@
 // Greddle - arrangement screen, transport, projects, tags, quick import.
 'use strict';
-const VERSION = 'v0.6.2';
+const VERSION = 'v0.7';
 const $ = id => document.getElementById(id);
 const COLORS = ['#7fd4e0', '#c3adff', '#ffad73', '#9be39b', '#ff8a80', '#f2c94c', '#f28ad0', '#a0b4ff'];
 const DEFAULT_COLOR = '#b8aec0';
@@ -297,7 +297,7 @@ const App = (() => {
       pass.done.add(key);
       const EDGE = 0.003, JOIN = Engine.XF() / buf.sampleRate;
       // clip edges get a tiny fade; where one stored piece meets the next, they overlap and crossfade
-      let fadeIn = p.first ? ((p.clipStart || Math.abs(p.beat - pass.from) < 1e-9) ? EDGE : 0) : JOIN;
+      let fadeIn = p.first ? ((p.clipStart || Math.abs(p.beat - pass.from) < 1e-9) ? { len: EDGE, s: true } : 0) : JOIN;
       let fadeOut = p.last ? ((p.clipEnd || Math.abs(p.beat + p.n / s - pass.end) < 1e-6) ? EDGE : 0) : 0;
       let when = tAt(pass, p.beat), off = p.within, dur = Math.min(p.n, buf.duration - p.within);
       if (!p.last && buf.extra) { dur = Math.min(p.n + buf.extra, buf.duration - p.within); fadeOut = buf.extra; }
@@ -305,7 +305,7 @@ const App = (() => {
       if (E && p.first && p.edgeIn) { if (E.in.out && off >= E.in.len) { when -= E.in.len; off -= E.in.len; dur += E.in.len; } fadeIn = { len: E.in.len, s: E.in.s }; }
       if (E && p.last && p.clipEnd && !(Math.abs(p.beat + p.n / s - pass.end) < 1e-6 && p.c.start + p.c.len > pass.end + 1e-6)) { if (E.out.out && off + dur + E.out.len <= buf.duration + 1e-9) dur += E.out.len; fadeOut = { len: E.out.len, s: E.out.s }; }
       const late = Engine.now() - when;
-      if (late > 0) { when += late; off += late; dur -= late; fadeIn = 0; }
+      if (late > 0) { when += late; off += late; dur -= late; fadeIn = { len: EDGE, s: true }; }
       if (dur > 0.002) track(Engine.playSlice(buf, p.t.id, when, off, dur, fadeIn, fadeOut, volPoints(p.c, p.beat + (when - tAt(pass, p.beat)) / s, when, dur)));
     }
     if (!preview) for (let k = Math.ceil(a - 1e-9); k < b; k++) track(Engine.click(tAt(pass, k), k % P.bpb === 0));
@@ -1616,18 +1616,36 @@ const App = (() => {
   async function exportBackup(p) {
     busy(true, 'Making backup…');
     try {
-      const ids = new Set(); p.tracks.forEach(t => t.clips.forEach(c => ids.add(c.file))); (p.recordings || []).forEach(r => ids.add(r.file));
+      const ids = new Set(), walk = t => { t.clips.forEach(c => ids.add(c.file)); (t.fused || []).forEach(walk); }; p.tracks.forEach(walk);
+      [...(p.recordings || []), ...(p.imports || [])].forEach(r => [r.file, ...(r.derived || [])].forEach(id => ids.add(id)));
       const list = []; for (const id of ids) { const f = await DB.getFile(id); if (f) list.push(f); }
       const blob = await Media.exportBackup(p, list);
-      const a = el('a', { href: URL.createObjectURL(blob), download: p.name.replace(/[^\w \-]+/g, '').trim() + ' ' + new Date().toISOString().slice(0, 16).replace('T', ' ').replace(':', '') + '.greddle' });
-      document.body.append(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 8000);
+      await saveBlob(blob, p.name.replace(/[^\w \-]+/g, '').trim() + ' ' + new Date().toISOString().slice(0, 16).replace('T', ' ').replace(':', '') + '.greddle');
+      if (isApp) toast('Backup saved to ' + saveWhere());
     } catch (e) { toast('Backup failed: ' + e.message); }
     busy(false);
   }
 
+  // ---------- saving files: the browser downloads them; the Android app writes them to Documents/Greddle ----------
+  const isApp = !!(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform());
+  const saveWhere = () => isApp ? 'Documents/Greddle on your phone' : 'your Downloads';
+  async function saveBlob(blob, name) {
+    if (!isApp) {
+      const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name;
+      document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000); return;
+    }
+    const FS = window.Capacitor.Plugins.Filesystem, path = 'Greddle/' + name, CH = 3 * 1024 * 1024;
+    const b64 = async part => { const u = new Uint8Array(await part.arrayBuffer()); let s = ''; for (let i = 0; i < u.length; i += 32768) s += String.fromCharCode.apply(null, u.subarray(i, i + 32768)); return btoa(s); };
+    for (let i = 0; i < Math.max(1, blob.size); i += CH) {
+      const data = await b64(blob.slice(i, i + CH));
+      if (i === 0) await FS.writeFile({ path, data, directory: 'DOCUMENTS', recursive: true });
+      else await FS.appendFile({ path, data, directory: 'DOCUMENTS' });
+    }
+  }
+
   // ---------- buttons and menu ----------
   for (let n = 2; n <= 7; n++) $('mMeas').append(el('option', { value: n, text: n + '/4' }));
-  $('verLabel').textContent = 'Greddle ' + VERSION;
+  $('verLabel').textContent = 'Greddle ' + VERSION + (isApp ? ' · app' : '');
   $('zoomBtn').onclick = zoomMenu;
   $('bPlay').onclick = () => {
     if (Rec.live()) { Rec.stop(); return; }
@@ -1721,11 +1739,11 @@ const App = (() => {
     await openProject(p);
     busy(false); updateBar(); wake();
     EditClip.restoreSaved();
-    if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+    if (!isApp && 'serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
   }
   start().catch(e => { busy(false); toast('Start failed: ' + e.message); console.error(e); });
 
-  return { longOk, tagPicker, setPreview: t => { preview = t; applyAll(); }, usedSet, isUsed, folderOf, usersOf, derive, newImport, placeImport, trashItem, newTagDialog, PLACE_ICON, EXPORT_ICON, timeFmt, drawCounter, renderRange, heardInMix, songEnd, selected: () => ({ clip: selClip, track: selTrack }), arrangeMode, AM, lanes, membersOf, groupOf, numStr, setRecsMode: on => { recsMode = on; applyAll(); }, audioRestart, trashRec, toggleClick: () => $('bClick').onclick(), clickOn: () => clickOn, pause: () => pause(), tagOf, recClip, shownRec, recName, recLoopLen, placeRec, applyAll, play, stop, halt, currentBeat, snap, startPoint, setRecording: on => { recording = on; recT = null; applyAll(); }, setSongGain: v => { songGain = v; applyAll(); }, draw: () => draw(), renderHeads: () => renderHeads(), updateBar: () => updateBar(), loop: () => loop(), renameTagDialog, REC_COLOR, newTrack,
+  return { isApp, saveBlob, saveWhere, longOk, tagPicker, setPreview: t => { preview = t; applyAll(); }, usedSet, isUsed, folderOf, usersOf, derive, newImport, placeImport, trashItem, newTagDialog, PLACE_ICON, EXPORT_ICON, timeFmt, drawCounter, renderRange, heardInMix, songEnd, selected: () => ({ clip: selClip, track: selTrack }), arrangeMode, AM, lanes, membersOf, groupOf, numStr, setRecsMode: on => { recsMode = on; applyAll(); }, audioRestart, trashRec, toggleClick: () => $('bClick').onclick(), clickOn: () => clickOn, pause: () => pause(), tagOf, recClip, shownRec, recName, recLoopLen, placeRec, applyAll, play, stop, halt, currentBeat, snap, startPoint, setRecording: on => { recording = on; recT = null; applyAll(); }, setSongGain: v => { songGain = v; applyAll(); }, draw: () => draw(), renderHeads: () => renderHeads(), updateBar: () => updateBar(), loop: () => loop(), renameTagDialog, REC_COLOR, newTrack,
     remember, afterEdit, renderClip, clearRegion, envSlice, envAt, fader, volPos, fromPos, dbFmt, label, colorOf, repeatBtn, segBtns, gridMenu, gridName, barsTxt, _pieces: (a, b) => pieces(a, b).map(q => ({ t: q.t.name, i: q.i, within: q.within, n: q.n, beat: q.beat })), get P() { return P; }, V, T, files, toast, busy, placeImported, el, dialog, confirmDialog, textInput, spb: () => spb(), save, dirty };
 })();
 window.Greddle = App;

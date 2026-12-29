@@ -4,7 +4,7 @@
 'use strict';
 const Engine = (() => {
   let countBus = null;
-  let ctx = null, master = null, clickBus = null, meter = null, meterBuf = null, limiter = null;
+  let bus = null, ctx = null, master = null, clickBus = null, meter = null, meterBuf = null, limiter = null;
   let trackNodes = new Map();      // track id -> { gain, pan }
   const cache = new Map();         // "fileId:index" -> AudioBuffer (recently used chunks)
   const loading = new Map();       // "fileId:index" -> Promise
@@ -23,6 +23,7 @@ const Engine = (() => {
     if (rate) opts.sampleRate = rate;
     try { ctx = new AudioContext(opts); } catch (e) { ctx = new AudioContext({ latencyHint: 0.1 }); }
     master = ctx.createGain();
+    bus = ctx.createGain(); bus.connect(master); // all tracks: faded out briefly on stop, so stopping never clicks
     // one meter (before the limiter) and a safety limiter for playback only
     meter = ctx.createAnalyser(); meter.fftSize = 1024; meterBuf = new Float32Array(meter.fftSize);
     limiter = ctx.createDynamicsCompressor();
@@ -43,7 +44,7 @@ const Engine = (() => {
     let n = trackNodes.get(id);
     if (!n) {
       const gain = ctx.createGain(), pan = ctx.createStereoPanner();
-      gain.connect(pan); pan.connect(master);
+      gain.connect(pan); pan.connect(bus);
       n = { gain, pan }; trackNodes.set(id, n);
     }
     return n;
@@ -135,7 +136,14 @@ const Engine = (() => {
     o.start(when); o.stop(when + 0.04);
     return o;
   }
-  function stopAll(list) { for (const s of list) { try { s.stop(); } catch (e) {} } }
+  // stop with a short S-shaped fade (8 ms), then the sources end; the bus comes back up right after
+  function stopAll(list) {
+    if (!ctx || !bus) { for (const s of list) { try { s.stop(); } catch (e) {} } return; }
+    const t = ctx.currentTime, F = 0.008;
+    bus.gain.cancelScheduledValues(t); bus.gain.setValueAtTime(1, t); bus.gain.setValueCurveAtTime(S_OUT, t + 1e-4, F);
+    for (const s of list) { try { s.stop(t + F + 0.001); } catch (e) {} }
+    bus.gain.setValueAtTime(1, t + F + 0.003);
+  }
 
   async function decode(arrayBuffer) { init(); return await ctx.decodeAudioData(arrayBuffer); }
   function createBuffer(channels, length) { init(); return ctx.createBuffer(channels, Math.max(1, length), ctx.sampleRate); }
