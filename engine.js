@@ -228,7 +228,14 @@ const Engine = (() => {
       if (!inp || !inp.native) return;
       // while the audio engine is paused (Greddle in the background) its clock stands still: drop the input,
       // and line up again from scratch once it runs (otherwise recordings drift and get gaps)
-      if (ctx.state !== 'running') { st.anchor = null; st.recent = []; st.lost = true; return; }
+      if (ctx.state !== 'running') { st.anchor = null; st.recent = []; st.lost = true; st.runAt = 0; return; }
+      // just (re)started: its clock report lags for a moment. Lining up then would leave the whole session off
+      // by tens of ms (and that error later looks like lost input). So wait until the clock really runs.
+      if (st.anchor == null) {
+        const now = performance.now(), ts = ctx.getOutputTimestamp ? ctx.getOutputTimestamp() : null;
+        if (!st.runAt) st.runAt = now;
+        if (now - st.runAt < 400 || (ts && ts.performanceTime && now - ts.performanceTime > 250)) return;
+      }
       if (st.lost) { st.lost = false; ring.length = 0; ringEnd = 0; }
       const raw = atob(ev.data), u = new Uint8Array(raw.length); for (let i = 0; i < raw.length; i++) u[i] = raw.charCodeAt(i);
       const f32 = new Float32Array(u.buffer), n = ev.n, ch = ev.ch, a = new Float32Array(n), b = new Float32Array(n);

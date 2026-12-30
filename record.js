@@ -258,6 +258,7 @@ const Rec = (() => {
 
   // ---------- settings ----------
   async function settings() {
+    Engine.resume(); // the level meter should move right away
     const inp = await ensureInput();
     const devs = await Engine.listInputs();
     App.dialog((d, close) => {

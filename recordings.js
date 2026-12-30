@@ -41,6 +41,7 @@ const Recs = (() => {
 
   // ---------- open, switch, close ----------
   function open(mode = 'rec') {
+    if (typeof Rec !== 'undefined' && Rec.live && Rec.live()) { App.toast('Stop recording first'); return; }
     const p = P();
     if (mode === 'rec' && !p.recordings.some(r => r.status !== 'recording')) { App.toast('No recordings yet. Press record: every take is kept here.'); return; }
     App.stop();
