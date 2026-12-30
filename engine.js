@@ -228,7 +228,7 @@ const Engine = (() => {
       if (!inp || !inp.native) return;
       // while the audio engine is paused (Greddle in the background) its clock stands still: drop the input,
       // and line up again from scratch once it runs (otherwise recordings drift and get gaps)
-      if (ctx.state !== 'running') { st.anchor = null; st.recent = []; st.lost = true; st.runAt = 0; return; }
+      if (ctx.state !== 'running') { st.anchor = null; st.first = null; st.recent = []; st.lost = true; st.runAt = 0; return; }
       // just (re)started: its clock report lags for a moment. Lining up then would leave the whole session off
       // by tens of ms (and that error later looks like lost input). So wait until the clock really runs.
       if (st.anchor == null) {
@@ -240,18 +240,26 @@ const Engine = (() => {
       const raw = atob(ev.data), u = new Uint8Array(raw.length); for (let i = 0; i < raw.length; i++) u[i] = raw.charCodeAt(i);
       const f32 = new Float32Array(u.buffer), n = ev.n, ch = ev.ch, a = new Float32Array(n), b = new Float32Array(n);
       for (let i = 0; i < n; i++) { a[i] = f32[i * ch]; b[i] = ch > 1 ? f32[i * ch + 1] : a[i]; }
-      // where this block sits on the playback timeline: anchored once, then counted sample by sample;
-      // only a real jump (input lost inside Android) moves it, so normal blocks join without seams
+      // where this block sits on the playback timeline. Lined up once with the engine's clock (the middle value of
+      // several readings, its report is coarse), then counted sample by sample. Lost input is found with Android's
+      // own clock only (its sample count against its timestamps), so a coarse engine clock can't make gaps.
       let f;
       if (ev.nanos > 0) {
-        const ctxT = perfToCtx(ev.nanos / 1e6 - st.off), byTime = Math.round(ctxT * rate);
-        if (st.anchor == null) st.anchor = byTime - ev.frame;
-        const byCount = st.anchor + ev.frame, d = byTime - byCount;
-        // timestamps wobble by a few ms and clocks drift slowly; only a sudden step of 15 ms+ means lost input
-        const rec = st.recent || (st.recent = []), base = rec.length ? rec.slice().sort((x, y) => x - y)[rec.length >> 1] : 0;
-        if (rec.length >= 4 && d - base > rate * 0.015) { st.anchor += Math.round(d - base); st.jumps++; st.recent = []; }
-        else { rec.push(d); if (rec.length > 9) rec.shift(); }
-        st.drift = base / rate * 1000;
+        if (st.anchor == null) {
+          const ctxT = perfToCtx(ev.nanos / 1e6 - st.off);
+          (st.first = st.first || []).push([Math.round(ctxT * rate) - ev.frame, ev.nanos - ev.frame / rate * 1e9]);
+          if (st.first.length < 16) return; // still lining up: about two thirds of a second
+          const mid = k => st.first.map(x => x[k]).sort((x, y) => x - y)[st.first.length >> 1];
+          st.anchor = mid(0); st.ref = mid(1); st.first = null; st.recent = [];
+        }
+        const dNs = ev.nanos - (st.ref + ev.frame / rate * 1e9); // >0: the hardware moved on without us
+        const rec = st.recent, base = rec.length ? rec.slice().sort((x, y) => x - y)[rec.length >> 1] : 0;
+        if (rec.length >= 4 && dNs - base > 15e6) {
+          const lost = Math.round((dNs - base) / 1e9 * rate);
+          st.anchor += lost; st.ref += lost / rate * 1e9; st.jumps++; st.recent = [];
+        } else { rec.push(dNs); if (rec.length > 9) rec.shift(); }
+        // for the diagnostics only: how far the engine's clock and the count have moved apart
+        if ((st.n = (st.n || 0) + 1) % 25 === 0) st.drift = (perfToCtx(ev.nanos / 1e6 - st.off) * rate - (st.anchor + ev.frame)) / rate * 1000;
         f = st.anchor + ev.frame;
       } else { if (st.anchor == null) st.anchor = Math.round((ctx.currentTime - outLatency()) * rate) - ev.frame; f = st.anchor + ev.frame; }
       feed(f, a, b);
