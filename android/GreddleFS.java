@@ -363,6 +363,20 @@ public class GreddleFS extends Plugin {
             } catch (Exception e) { call.reject(e.getMessage()); }
         }).start();
     }
+    // the share sheet, for the notes list
+    @PluginMethod
+    public void share(PluginCall call) {
+        try {
+            Intent i = new Intent(Intent.ACTION_SEND);
+            i.setType("text/plain");
+            i.putExtra(Intent.EXTRA_TEXT, call.getString("text", ""));
+            i.putExtra(Intent.EXTRA_SUBJECT, call.getString("title", "Greddle notes"));
+            Intent c = Intent.createChooser(i, call.getString("title", "Share"));
+            c.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(c);
+            call.resolve();
+        } catch (Exception e) { call.reject(e.getMessage()); }
+    }
     // back to a folder Greddle used before (it still has permission for it)
     @PluginMethod
     public void useRoot(PluginCall call) {

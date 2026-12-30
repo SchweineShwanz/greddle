@@ -1,6 +1,6 @@
 // Greddle - arrangement screen, transport, projects, tags, quick import.
 'use strict';
-const VERSION = 'v1.0.0';
+const VERSION = 'v1.1.0';
 const $ = id => document.getElementById(id);
 const COLORS = ['#7fd4e0', '#c3adff', '#ffad73', '#9be39b', '#ff8a80', '#f2c94c', '#f28ad0', '#a0b4ff'];
 const DEFAULT_COLOR = '#b8aec0';
@@ -51,7 +51,7 @@ const App = (() => {
   // ---------- project ----------
   function newProjectData(name, bpm, bpb, rate) {
     return { id: Media.uid('p'), name, bpm, bpb, rate, created: Date.now(), modified: Date.now(), tracks: [], tags: [], songStart: 0, marker: 0,
-      loop: { on: false, start: 0, end: bpb * 4 }, sel: null, grid: 'flex', nextTrack: 1, nums: { T: 1, L: 1, G: 1 }, nextClip: 1, view: null, recordings: [], nextRec: 1, rec: { shown: null, ms: '' }, imports: [] };
+      loop: { on: false, start: 0, end: bpb * 4 }, sel: null, grid: 'flex', master: 0.7079, nextTrack: 1, nums: { T: 1, L: 1, G: 1 }, nextClip: 1, view: null, recordings: [], nextRec: 1, rec: { shown: null, ms: '' }, imports: [] };
   }
   // audio that no project points to anymore (an undone import, a replaced warp): only undo still knew it,
   // and a project that just opened has no undo history, so it goes
@@ -66,6 +66,8 @@ const App = (() => {
     halt(); T.paused = false;
     if (DB.setCurrent) DB.setCurrent(p.id);
     Engine.init(p.rate); // first: audio brought back from the project file is decoded at the project rate
+    if (p.master == null) p.master = 1; // projects from before v1.1 keep 0 dB
+    Engine.setMaster(p.master);
     if (DB.isFolders) { // every file this project uses belongs in its own folder
       const r = await Folders.repair(p);
       if (r.changed) await DB.putProject(p);
@@ -220,8 +222,10 @@ const App = (() => {
     return topAudible(g) && t.ms !== 'm' && (!inSolo || t.ms === 's');
   }
   // arrange mode without Full mix: only the selected track (mute/solo ignored), or the selected group (its own mutes/solos kept)
-  function arrangeGain(t) {
-    const s = AM.sel && P.tracks.find(x => x.id === AM.sel);
+  // headphones in the mixer view: while held, only that track (or group, with its own mutes/solos) is heard
+  const listening = () => typeof Mixer !== 'undefined' && Mixer.on() ? Mixer.listen() : null;
+  function arrangeGain(t, sel) {
+    const s = (sel || AM.sel) && P.tracks.find(x => x.id === (sel || AM.sel));
     if (!s) return 0;
     if (s.kind === 'G') { if (t.group !== s.id) return 0; const ms = membersOf(s), inSolo = ms.some(m => m.ms === 's'); return t.ms !== 'm' && (!inSolo || t.ms === 's') ? t.vol * s.vol : 0; }
     if (t.id !== s.id) return 0;
@@ -229,6 +233,8 @@ const App = (() => {
   }
   function applyTrack(t) {
     if (t.kind === 'G') { membersOf(t).forEach(applyTrack); return; }
+    const ls = listening();
+    if (ls) { Engine.setTrack(t.id, ls === 'R' ? 0 : arrangeGain(t, ls) * songGain, t.pan); return; }
     if (AM.on && !AM.full) { Engine.setTrack(t.id, arrangeGain(t) * songGain, t.pan); return; }
     const g = groupOf(t);
     let audible, gain = t.vol * songGain;
@@ -236,7 +242,7 @@ const App = (() => {
     else audible = topAudible(t);
     Engine.setTrack(t.id, audible ? gain : 0, t.pan);
   }
-  function applyRec() { const r = shownRec(), audible = !AM.on && !recording && r && (recsMode || (P.rec.ms !== 'm' && (!topSolo() || P.rec.ms === 's'))); Engine.setTrack('R', audible ? r.vol ?? 1 : 0, 0); }
+  function applyRec() { const r = shownRec(), ls = listening(), audible = !AM.on && !recording && r && (ls ? ls === 'R' : recsMode || (P.rec.ms !== 'm' && (!topSolo() || P.rec.ms === 's'))); Engine.setTrack('R', audible ? r.vol ?? 1 : 0, 0); }
   const applyAll = () => { P.tracks.forEach(applyTrack); applyRec(); if (preview) Engine.setTrack('P', preview.vol, 0); };
   // the recording track: shows (and plays) one recording, by default the newest
   const shownRec = () => P && P.recordings.find(r => r.id === P.rec.shown && r.status !== 'recording') || null;
@@ -253,7 +259,7 @@ const App = (() => {
   const playTracks = () => { if (preview) return [preview]; const r = recTrack(); return r ? [...P.tracks, r] : P.tracks; };
 
   // ---------- transport: schedules a little ahead, loads audio pieces just in time ----------
-  const T = { playing: false, paused: false, pos: 0, passes: [], sources: [], tick: 0 };
+  const T = { playing: false, paused: false, pos: 0, passes: [], sources: [], tick: 0, tok: 0, loading: false };
   const startPoint = () => P.sel ? P.sel.a : P.marker;
   const tAt = (p, b) => p.time + (b - p.from) * spb();
   const bAt = (p, t) => p.from + (t - p.time) / spb();
@@ -355,13 +361,19 @@ const App = (() => {
     }
   }
   async function play(fromBeat, at, noLoop) {
+    if (T.loading) return; // already on its way (shown on the Play button)
+    const tok = ++T.tok;
     await Engine.resume();
     T.noLoop = !!noLoop;
     let from = fromBeat != null ? fromBeat : T.paused ? T.pos : startPoint();
     if (loopActive() && (from < P.loop.start || from >= P.loop.end)) from = P.loop.start;
-    // load the first few seconds before starting
+    // load the first few seconds before starting; many fresh files can take a moment, the Play button shows it
     const end = Math.min(passEnd(from), from + 4 / spb());
-    await Promise.all(pieces(from, end).map(q => Engine.load(q.f, q.i)));
+    const need = pieces(from, end);
+    const slow = setTimeout(() => { if (tok === T.tok) { T.loading = true; updateBar(); } }, 150);
+    try { await Promise.all(need.map(q => Engine.load(q.f, q.i).catch(e => console.warn('piece', e)))); }
+    finally { clearTimeout(slow); if (tok === T.tok) T.loading = false; }
+    if (tok !== T.tok) { updateBar(); return; } // Stop was pressed while loading
     halt();
     T.playing = true; T.paused = false; T.passes = []; T.sources = [];
     addPass(from, at != null ? at : Engine.now() + 0.1);
@@ -370,7 +382,7 @@ const App = (() => {
   }
   function halt() { Engine.stopAll(T.sources); clearInterval(T.tick); T.sources = []; T.passes = []; T.playing = false; }
   function pause() { T.pos = currentBeat(); halt(); T.paused = true; updateBar(); draw(); }
-  function stop() { halt(); T.paused = false; T.pos = startPoint(); clearClipLed(); updateBar(); draw(); }
+  function stop() { T.tok++; T.loading = false; halt(); T.paused = false; T.pos = startPoint(); clearClipLed(); updateBar(); draw(); }
   function restartIfPlaying() { if (!T.playing) return; const b = currentBeat(); halt(); T.paused = true; T.pos = b; play(); }
   function toSongStart() {
     const was = T.playing; halt(); T.paused = false; clearClipLed();
@@ -383,7 +395,8 @@ const App = (() => {
 
   let clickOn = false;
   function updateBar() {
-    $('playIcon').innerHTML = T.playing ? (AM.on ? '<rect x="4" y="4" width="10" height="10" rx="1.5"/>' : '<rect x="4" y="3" width="3.5" height="12" rx="1"/><rect x="10.5" y="3" width="3.5" height="12" rx="1"/>') : '<path d="M5 3l10 6-10 6z"/>';
+    $('bPlay').classList.toggle('loading', !!T.loading);
+    $('playIcon').innerHTML = T.loading ? '<circle cx="4.5" cy="9" r="1.6"/><circle cx="9" cy="9" r="1.6"/><circle cx="13.5" cy="9" r="1.6"/>' : T.playing ? (AM.on ? '<rect x="4" y="4" width="10" height="10" rx="1.5"/>' : '<rect x="4" y="3" width="3.5" height="12" rx="1"/><rect x="10.5" y="3" width="3.5" height="12" rx="1"/>') : '<path d="M5 3l10 6-10 6z"/>';
     $('bLoop').classList.toggle('on', P.loop.on);
     $('bClick').classList.toggle('on', clickOn);
   }
@@ -608,11 +621,21 @@ const App = (() => {
         dragGrip(grip, t);
         row.append(num, ms, grip); box.append(row); return;
       }
+      if (typeof Mixer !== 'undefined' && Mixer.on()) {
+        // mixer view: no dropdown; S/M where the dropdown was, a group's arrow left of it
+        if (t.kind === 'G') {
+          const ch = el('button', { class: 'dd chevb', 'aria-label': t.open ? 'Close the group' : 'Open the group', text: t.open ? '▾' : '▸' });
+          ch.onclick = () => { t.open = !t.open; afterEdit(); };
+          row.append(num, ch, ms);
+        } else row.append(num, ms);
+        box.append(row); return;
+      }
       const dd = el('button', { class: 'dd', 'aria-label': 'Track dropdown', html: '<svg viewBox="0 0 12 12"><path d="M2 4l4 4 4-4"/></svg>' });
       dd.onclick = () => t.kind === 'G' ? openGroupPop(t, row) : openTrackPop(t, row);
       row.append(num, ms, dd); box.append(row);
     });
-    if (AM.on) return;
+    if (typeof Mixer !== 'undefined') Mixer.paint();
+    if (AM.on || (typeof Mixer !== 'undefined' && Mixer.on())) return;
     const eh = el('div', { class: 'head empty' + (selTrack === 'empty' ? ' sel' : ''), style: `height:${V.trackH}px` });
     const fb = el('button', { class: 'lbtn', 'aria-label': 'Open the Imports list', html: '<svg viewBox="0 0 18 18"><path d="M2 5h5l1.5 2H16v7.5H2z"/></svg>' });
     fb.onclick = () => Recs.open('imp');
@@ -656,7 +679,7 @@ const App = (() => {
     pen.onclick = () => { closePop(); renameTagDialog(t); };
     head.append(pen);
     pop.append(head,
-      fader('Vol', t.vol, v => { t.vol = v; applyTrack(t); dirty(); }, remember),
+      fader('Vol', t.vol, v => { t.vol = v; applyTrack(t); dirty(); }, remember, 6, () => t.mixVol ?? 1),
       slider('Pan', -1, 1, 0.05, t.pan, panFmt, v => { t.pan = v; applyTrack(t); dirty(); }, 0, remember));
     // loop track: which take, or lay all takes out
     if (t.loop) {
@@ -963,14 +986,39 @@ const App = (() => {
   const dbToPos = (d, mx = 6) => d === -Infinity || d <= -60 ? 0 : d >= 0 ? Math.min(1, 0.75 + d / mx * 0.25) : d >= -6 ? d / 24 + 0.75 : 0.5 - (-6 - d) / 54 * 0.5;
   const fromPos = (p, mx) => { const d = posToDb(p, mx); return d === -Infinity ? 0 : Math.pow(10, d / 20); };
   const volPos = (gn, mx) => gn <= 0.001 ? 0 : dbToPos(20 * Math.log10(gn), mx);
-  function fader(lbl, gain, on, onStart, mx = 6) {
+  // every slider: it stays with the finger that touched it (move your finger away to look, nothing scrolls),
+  // it moves from where it was rather than jumping to the finger, and a little finer than the finger
+  const FINE = 0.75;
+  document.addEventListener('touchstart', e => { const t = e.target; if (t instanceof HTMLInputElement && t.type === 'range') e.preventDefault(); }, { passive: false, capture: true });
+  document.addEventListener('pointerdown', e => {
+    const inp = e.target;
+    if (!(inp instanceof HTMLInputElement) || inp.type !== 'range' || inp.disabled) return;
+    e.preventDefault();
+    const r = inp.getBoundingClientRect(), min = inp.min === '' ? 0 : +inp.min, max = inp.max === '' ? 100 : +inp.max, step = inp.step === 'any' || !inp.step ? 0 : +inp.step;
+    const v0 = +inp.value, x0 = e.clientX, id = e.pointerId;
+    try { inp.setPointerCapture(id); } catch (er) {}
+    const move = ev => {
+      if (ev.pointerId !== id) return;
+      let v = Math.min(max, Math.max(min, v0 + (ev.clientX - x0) / Math.max(1, r.width) * (max - min) * FINE));
+      if (step) v = Math.round((v - min) / step) * step + min;
+      if (Math.abs(v - +inp.value) > 1e-9) { inp.value = v; inp.dispatchEvent(new Event('input', { bubbles: true })); }
+    };
+    const up = ev => {
+      if (ev.pointerId !== id) return;
+      inp.removeEventListener('pointermove', move); inp.removeEventListener('pointerup', up); inp.removeEventListener('pointercancel', up);
+      inp.dispatchEvent(new Event('change', { bubbles: true }));
+    };
+    inp.addEventListener('pointermove', move); inp.addEventListener('pointerup', up); inp.addEventListener('pointercancel', up);
+  }, true);
+  // resetTo: what a double tap goes back to (a track's Vol: the value last set in the mixer view)
+  function fader(lbl, gain, on, onStart, mx = 6, resetTo) {
     const r = el('div', { class: 'row' });
     const inp = el('input', { type: 'range', min: 0, max: 1, step: 0.001, value: volPos(gain, mx) });
     const v = el('button', { class: 'val tap', 'aria-label': lbl + ': type a value', text: dbFmt(gain) });
     const set = gn => { inp.value = volPos(gn, mx); v.textContent = dbFmt(gn); on(gn); };
     inp.oninput = () => { const gn = fromPos(+inp.value, mx); v.textContent = dbFmt(gn); on(gn); };
     let lastDown = 0;
-    inp.addEventListener('pointerdown', () => { if (onStart) onStart(); const n = performance.now(); if (n - lastDown < 320) setTimeout(() => set(1), 0); lastDown = n; });
+    inp.addEventListener('pointerdown', () => { if (onStart) onStart(); const n = performance.now(); if (n - lastDown < 320) setTimeout(() => set(resetTo ? resetTo() : 1), 0); lastDown = n; });
     v.onclick = () => { if (onStart) onStart(); dbDialog(lbl, fromPos(+inp.value, mx), set, mx); };
     r.append(el('span', { class: 'lbl', text: lbl }), inp, v);
     r.setGain = set;
@@ -1075,7 +1123,7 @@ const App = (() => {
     const o = JSON.parse(str), items = o.items || []; delete o.items;
     Object.assign(P, o);
     for (const [id, st, tr] of items) { const r = [...P.recordings, ...P.imports].find(x => x.id === id); if (r) { if (r.kind === 'R') r.start = st; if (tr) r.trashed = tr; else delete r.trashed; } }
-    recT = null;
+    recT = null; Engine.setMaster(P.master ?? 1);
     for (const t of P.tracks) for (const c of t.clips) if (!files.has(c.file)) { const f = await DB.getFile(c.file); if (f) files.set(f.id, f); }
     selClip = null; selTrack = null; closePop(); afterEdit(); updateUndo();
   }
@@ -1213,12 +1261,13 @@ const App = (() => {
     halt(); T.paused = false; closePop();
     AM.on = on; if (on) { AM.sel = null; AM.full = false; selClip = null; selTrack = null; }
     document.body.classList.toggle('arranging', on);
-    $('bArr').classList.toggle('on', on); $('bArr').querySelector('span').textContent = on ? 'Done' : 'Arrange';
+    $('bArr').classList.toggle('on', on);
     $('bFull').classList.toggle('on', AM.full);
     applyAll(); clampScroll(); renderHeads(); updateBar(); draw();
     if (on) toast('Arrange: drag the grip to move a track. Tap a number or clip to hear that track.');
   }
-  $('bArr').onclick = () => arrangeMode(!AM.on);
+  $('bArr').onclick = () => { if (Mixer.on()) Mixer.set(false); arrangeMode(!AM.on); };
+  $('bMix').onclick = () => { if (AM.on) arrangeMode(false); Mixer.set(!Mixer.on()); };
   $('bGroup').onclick = () => groupSoloed();
   $('mExport').onclick = () => { $('menu').classList.add('hidden'); Export.open(); };
   if ($('mClean')) $('mClean').onclick = () => { $('menu').classList.add('hidden'); Export.cleanup(); };
@@ -1268,7 +1317,7 @@ const App = (() => {
   function audioRestart() {
     halt(); T.paused = false;
     Engine.init(P.rate, true);
-    applyAll(); Engine.setMaster(fromPos(+$('mMaster').value)); Engine.setClick(clickOn ? +$('mClickVol').value : 0);
+    applyAll(); Engine.setMaster(P.master ?? 1); Engine.setClick(clickOn ? +$('mClickVol').value : 0);
     updateBar(); draw();
   }
   // Android drops fullscreen when you leave the app; a web app may only ask again on a tap
@@ -1369,7 +1418,7 @@ const App = (() => {
     const pen = el('button', { class: 'pen', 'aria-label': 'Rename and tag', html: PEN });
     pen.onclick = () => { closePop(); renameTagDialog(g); };
     pop.append(el('div', { class: 'thead' }, el('span', { class: 'tn', style: `color:${colorOf(g)}`, text: `${label(g)} · ${g.name} · ${membersOf(g).length} tracks` }), pen),
-      fader('Vol', g.vol, v => { g.vol = v; applyTrack(g); dirty(); }, remember));
+      fader('Vol', g.vol, v => { g.vol = v; applyTrack(g); dirty(); }, remember, 6, () => g.mixVol ?? 1));
     const b = (txt, fn) => { const e = el('button', { text: txt }); e.onclick = () => { if (performance.now() - popAt > 350) { closePop(); fn(); } }; return e; };
     pop.append(el('div', { class: 'grid2' },
       b(g.open ? 'Hide tracks' : 'Show tracks', () => { g.open = !g.open; afterEdit(); }),
@@ -1752,8 +1801,24 @@ const App = (() => {
   document.querySelectorAll('[data-close]').forEach(b => b.onclick = () => $(b.dataset.close).classList.add('hidden'));
   $('mGrid').onchange = e => { P.grid = e.target.value; draw(); dirty(); };
   $('mMeas').onchange = e => { P.bpb = +e.target.value; refreshLabels(); restartIfPlaying(); draw(); dirty(); };
-  $('mMaster').oninput = e => { Engine.setMaster(fromPos(+e.target.value)); $('mMasterVal').textContent = dbFmt(fromPos(+e.target.value)); };
-  $('mMasterVal').onclick = () => dbDialog('Master', fromPos(+$('mMaster').value), v => { $('mMaster').value = volPos(v); Engine.setMaster(v); $('mMasterVal').textContent = dbFmt(v); });
+  // Fit master: work out the whole song as you hear it (without Master), then set Master so its loudest moment peaks at −1 dB
+  async function fitMaster() {
+    if (!P.tracks.some(t => t.kind !== 'G' && t.clips.length)) { toast('Nothing to fit yet: the song has no audio'); return; }
+    halt(); T.paused = false; updateBar();
+    busy(true, 'Listening through the song…');
+    let pk = 0;
+    try { pk = await Export.songPeak((k, n) => busy(true, `Listening through the song… ${k} of ${n} tracks`)); }
+    catch (e) { busy(false); toast('Fit master failed: ' + e.message); return; }
+    busy(false);
+    if (pk < 1e-5) { toast('Everything is silent: nothing to fit'); return; }
+    const before = P.master ?? 1, target = Math.pow(10, -1 / 20) / pk, v = Math.min(target, Math.pow(10, 6 / 20)); // the fader goes up to +6 dB
+    remember(); setMaster(v);
+    const peakNow = pk * v;
+    toast(`Master ${dbFmt(before)} → ${dbFmt(v)} · loudest moment now ${(20 * Math.log10(peakNow)).toFixed(1).replace('-', '−')} dB` + (v < target ? ' (Master is at its highest)' : ''));
+  }
+  function setMaster(v) { P.master = v; Engine.setMaster(v); dirty(); if (typeof Mixer !== 'undefined') Mixer.paint(); }
+  $('mFit').onclick = () => { $('menu').classList.add('hidden'); fitMaster(); };
+  $('mNotes').onclick = () => { $('menu').classList.add('hidden'); Notes.open(); };
   $('mClickVol').oninput = e => { if (clickOn) Engine.setClick(+e.target.value); };
   $('mImpMarker').onclick = () => { importAt = 'marker'; $('fileIn').click(); };
   $('mImpStart').onclick = () => { importAt = 'start'; $('fileIn').click(); };
@@ -1792,7 +1857,16 @@ const App = (() => {
   // showing for a moment, so measure again a few times (fixes the dark band after returning).
   const refresh = () => { if (P) { resize(); } window.dispatchEvent(new Event('greddle-resize')); };
   const refreshSoon = () => [50, 300, 800, 1600].forEach(ms => setTimeout(refresh, ms));
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { wake(); refreshSoon(); } else save(); });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') { wake(); refreshSoon(); return; }
+    save();
+    // leaving Greddle (home, app switcher, closing it): everything goes quiet, except a recording in progress
+    if (recording || (Rec.live && Rec.live())) return;
+    if (T.playing) pause(); else { T.tok++; T.loading = false; }
+    if (typeof EditClip !== 'undefined' && EditClip.silence) EditClip.silence();
+    if (typeof AdvImport !== 'undefined' && AdvImport.silence) AdvImport.silence();
+    Engine.suspend();
+  });
   window.addEventListener('focus', refreshSoon);
   window.addEventListener('resize', refresh);
   if (window.visualViewport) window.visualViewport.addEventListener('resize', refresh);
@@ -1848,7 +1922,7 @@ const App = (() => {
   }
   start().catch(e => { busy(false); toast('Start failed: ' + e.message); console.error(e); });
 
-  return { undoWall, audioBusy: () => T.playing || recording, lateCount: () => T.lateN || 0, isApp, saveBlob, saveWhere, longOk, tagPicker, setPreview: t => { preview = t; applyAll(); }, usedSet, isUsed, folderOf, usersOf, derive, newImport, placeImport, trashItem, newTagDialog, PLACE_ICON, EXPORT_ICON, timeFmt, drawCounter, renderRange, heardInMix, songEnd, selected: () => ({ clip: selClip, track: selTrack }), arrangeMode, AM, lanes, membersOf, groupOf, numStr, setRecsMode: on => { recsMode = on; applyAll(); }, audioRestart, trashRec, toggleClick: () => $('bClick').onclick(), clickOn: () => clickOn, pause: () => pause(), tagOf, recClip, shownRec, recName, recLoopLen, placeRec, applyAll, play, stop, halt, currentBeat, snap, startPoint, setRecording: on => { recording = on; recT = null; applyAll(); }, setSongGain: v => { songGain = v; applyAll(); }, draw: () => draw(), renderHeads: () => renderHeads(), updateBar: () => updateBar(), loop: () => loop(), renameTagDialog, REC_COLOR, newTrack,
+  return { VERSION, setMaster, lanesTop, clampScroll, R_H, RULER_H, posToDb, dbToPos, fromPos, volPos, panFmt, closePop, fitMaster, undoWall, audioBusy: () => T.playing || recording, lateCount: () => T.lateN || 0, isApp, saveBlob, saveWhere, longOk, tagPicker, setPreview: t => { preview = t; applyAll(); }, usedSet, isUsed, folderOf, usersOf, derive, newImport, placeImport, trashItem, newTagDialog, PLACE_ICON, EXPORT_ICON, timeFmt, drawCounter, renderRange, heardInMix, songEnd, selected: () => ({ clip: selClip, track: selTrack }), arrangeMode, AM, lanes, membersOf, groupOf, numStr, setRecsMode: on => { recsMode = on; applyAll(); }, audioRestart, trashRec, toggleClick: () => $('bClick').onclick(), clickOn: () => clickOn, pause: () => pause(), tagOf, recClip, shownRec, recName, recLoopLen, placeRec, applyAll, play, stop, halt, currentBeat, snap, startPoint, setRecording: on => { recording = on; recT = null; applyAll(); }, setSongGain: v => { songGain = v; applyAll(); }, draw: () => draw(), renderHeads: () => renderHeads(), updateBar: () => updateBar(), loop: () => loop(), renameTagDialog, REC_COLOR, newTrack,
     remember, afterEdit, renderClip, clearRegion, envSlice, envAt, fader, volPos, fromPos, dbFmt, label, colorOf, repeatBtn, segBtns, gridMenu, gridName, barsTxt, _pieces: (a, b) => pieces(a, b).map(q => ({ t: q.t.name, i: q.i, within: q.within, n: q.n, beat: q.beat })), get P() { return P; }, V, T, files, toast, busy, placeImported, el, dialog, confirmDialog, textInput, spb: () => spb(), save, dirty };
 })();
 window.Greddle = App;

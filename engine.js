@@ -33,6 +33,8 @@ const Engine = (() => {
     countBus = ctx.createGain(); countBus.gain.value = 0.8; countBus.connect(ctx.destination);
     return ctx;
   }
+  // the app went to the background: no sound keeps going
+  async function suspend() { try { if (ctx && ctx.state === 'running') await ctx.suspend(); } catch (e) {} }
   async function resume() { init(); if (ctx.state !== 'running') await ctx.resume(); }
   const rate = () => init().sampleRate;
   const now = () => init().currentTime;
@@ -316,7 +318,7 @@ const Engine = (() => {
   return { buffers: () => Object.keys(BUFFERS), buffer: () => bufName, setBuffer(n) { bufName = n; try { localStorage.setItem('greddle_buffer', JSON.stringify(n)); } catch (e) {} },
     inputPeakSince,
     inputGaps: () => ({ gaps, ms: gapFrames / (ctx ? ctx.sampleRate : 48000) * 1000 }), inputPeakHold: () => { const v = inPeakHold; inPeakHold = 0; return v; },
-    listInputs, onDevices, nativeOn, native: () => !!NA(), nativeInfo: () => nState ? { jumps: nState.jumps, drift: nState.drift } : null,
+    suspend, listInputs, onDevices, nativeOn, native: () => !!NA(), nativeInfo: () => nState ? { jumps: nState.jumps, drift: nState.drift } : null,
     openInput, closeInput, input: () => inp, inputLevel: () => { const v = inPeak; inPeak *= 0.9; return v; }, inputEnd: () => ringEnd, inputRange, onInput: cb => { onCap = cb; }, impulse, countClick,
     init, level, renderStretch, XF: () => XF, resume, rate, now, outLatency, context, setTrack, setMaster, setClick, cached, load, dropFile, playSlice, click, stopAll, decode, createBuffer, renderVarispeed };
 })();

@@ -343,9 +343,12 @@ const AdvImport = (() => {
     }
     return b;
   }
+  let tok = 0;
+  const live = new Set(); // every looping preview started, so none can be left playing
   async function startPlay() {
     if (!S) return;
     stopPlay(true);
+    const my = ++tok;
     await Engine.resume();
     const ctx = Engine.context();
     let buf = selectionBuffer(), rate = S.preview ? speed() : 1;
@@ -359,20 +362,23 @@ const AdvImport = (() => {
       }
       buf = S.prev; rate = 1;
     }
+    if (!S || my !== tok) return; // stopped, closed or started again meanwhile
     const out = ctx.createGain(); out.connect(ctx.destination);
     const clickGain = ctx.createGain(); clickGain.gain.value = S.click ? 0.7 : 0; clickGain.connect(out);
     const s1 = ctx.createBufferSource(); s1.buffer = buf; s1.loop = true; s1.playbackRate.value = rate; s1.connect(out);
     const s2 = ctx.createBufferSource(); s2.buffer = clickBuffer(buf.length, buf.sampleRate); s2.loop = true; s2.playbackRate.value = rate; s2.connect(clickGain);
     const t0 = ctx.currentTime + 0.08;
-    s1.start(t0); s2.start(t0);
+    s1.start(t0); s2.start(t0); live.add(s1); live.add(s2);
     S.player = { s1, s2, out, clickGain, t0, rate };
     S.playBtn.innerHTML = ICON.stop; S.playBtn.classList.add('on2');
     const anim = () => { if (S && S.player) { draw(); requestAnimationFrame(anim); } };
     requestAnimationFrame(anim);
   }
+  function silenceAll() { tok++; for (const x of [...live]) { try { x.stop(); } catch (e) {} live.delete(x); } }
   function stopPlay(keepIcon) {
+    silenceAll();
     if (!S || !S.player) return;
-    try { S.player.s1.stop(); S.player.s2.stop(); S.player.out.disconnect(); } catch (e) {}
+    try { S.player.out.disconnect(); } catch (e) {}
     S.player = null;
     if (!keepIcon && S.playBtn) { S.playBtn.innerHTML = ICON.loop; S.playBtn.classList.remove('on2'); }
     draw();
@@ -403,5 +409,5 @@ const AdvImport = (() => {
     } catch (e) { App.busy(false); App.toast('Import failed: ' + e.message); }
   }
 
-  return { open, openClip, openStored };
+  return { open, openClip, openStored, silence: () => stopPlay() };
 })();

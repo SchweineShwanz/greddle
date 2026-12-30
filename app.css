@@ -170,7 +170,7 @@ button.val.tap{min-height:34px!important;width:auto!important;min-width:64px;pad
 .head.grp .num{font-style:normal}
 .head.member .num{padding-left:10px}
 #arrange .ahandle{border-radius:9px;border:1px solid #3b3042;background:#2e2433}
-#bar #bArr{flex:none;width:112px;display:flex;align-items:center;justify-content:center;gap:6px;font-size:13px;font-weight:700;border:1px solid #7fd4e0;background:#1f3236;color:#bfeef4}
+#bar #bArr{flex:1;width:auto;min-width:0;padding:0;display:flex;align-items:center;justify-content:center;gap:6px;font-size:13px;font-weight:700;border:1px solid #7fd4e0;background:#1f3236;color:#bfeef4}
 #bar #bArr svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round}
 #bar #bArr.on{background:#7fd4e0;color:#0b2226;border:0}
 #bar #bFull,#bar #bGroup{display:none;flex:2;font-size:13px;font-weight:700}
@@ -226,3 +226,59 @@ body.arranging #bar #bStop{display:none}
 /* the first moment on start: nothing shown until the screen has its final size */
 body.starting #main,body.starting #bar{visibility:hidden}
 #mTidyNote{font-size:11px;margin:-4px 0 0}
+#bPlay.loading svg{animation:pulse 0.9s ease-in-out infinite}
+@keyframes pulse{50%{opacity:.35}}
+input[type=range]{touch-action:none}
+
+/* Arrange | Mixer: the old Arrange button, split in two halves */
+#modeBtns{flex:none;width:112px;display:flex;gap:3px}
+#modeBtns button{border-radius:10px 4px 4px 10px}
+#bar #bMix{flex:1;min-width:0;padding:0;display:flex;align-items:center;justify-content:center;border:1px solid #7fd4e0;background:#1f3236;color:#bfeef4;border-radius:4px 10px 10px 4px}
+#bar #bMix svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round}
+#bar #bMix svg .fill{fill:currentColor;stroke:none}
+#bar #bMix.on{background:#7fd4e0;color:#0b2226;border:0}
+/* mixer view */
+body.mixing #bar #bRec{display:none}
+body.mixing #rDrop{display:none}
+.head .chevb{font-size:12px;color:var(--ink);display:grid;place-items:center}
+#mix{position:absolute;inset:0;background:#1b1420;overflow:hidden;touch-action:none;user-select:none;-webkit-user-select:none}
+#mix .mxField{position:absolute;left:0;top:0;bottom:0;right:var(--mxM)}
+#mix .mxScale{position:absolute;left:0;right:0;top:0;background:#1d1521;border-bottom:1px solid var(--line)}
+#mix .mxScale b{position:absolute;top:10px;font-size:11px;color:#8a7e91;transform:translateX(-50%);font-weight:700}
+#mix .mxScale b.z{color:var(--ink)}
+#mix .mxScale i{position:absolute;bottom:0;height:8px;width:1px;background:#5a4d62}
+#mix .mxLanes{position:absolute;left:0;right:0;bottom:0;overflow:hidden}
+#mix .mxRow{position:absolute;left:0;right:0;display:flex;align-items:center;gap:10px;padding:0 16px 0 8px;border-bottom:1px solid #2a2030;box-sizing:border-box}
+#mix .mxRow.rec{background:#24171d}
+#mix .mxRow.grp{background:#231b29}
+#mix .mxRow.dim .mxSl{opacity:.38}
+#mix .mxRow.held{background:#1f2a2d}
+#mix .hp{width:40px;height:34px;flex:none;border-radius:8px;border:1px solid var(--line);background:var(--btn);color:var(--dim);display:grid;place-items:center;padding:0;touch-action:none}
+#mix .hp svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round}
+#mix .hp svg .fill{fill:currentColor;stroke:none}
+#mix .hp.on{border:0;color:#17111a}
+#mix .mxSl{flex:1;position:relative;height:100%;min-width:0}
+#mix .mxSl .tr{position:absolute;left:0;right:0;top:50%;height:6px;margin-top:-3px;border-radius:3px;background:#2a2030}
+#mix .mxSl .fl{position:absolute;left:0;top:50%;height:6px;margin-top:-3px;border-radius:3px;opacity:.55}
+#mix .mxSl .zero{position:absolute;top:24%;bottom:24%;width:1px;background:#ab9fb255}
+#mix .mxSl .th{position:absolute;top:50%;width:18px;height:32px;margin:-16px 0 0 -9px;border-radius:6px;border:2px solid var(--ink);box-sizing:border-box;touch-action:none}
+#mix .mxSl .th::before{content:'';position:absolute;inset:-10px -12px}
+#mix .mxSl .lb{position:absolute;top:50%;margin-top:-22px;font-size:11px;font-weight:700;white-space:nowrap;pointer-events:none}
+#mix .mxSl.off{opacity:.3}
+#mix .mxNote{font-size:12px;color:#8a7e91}
+#mix .mxMaster{position:absolute;top:0;bottom:0;right:0;width:var(--mxM);border-left:1px solid var(--line);background:#211926;display:flex;flex-direction:column;padding:8px 0 8px 12px;box-sizing:border-box}
+#mix .mxMaster h4{margin:0;font-family:'Space Grotesk',sans-serif;font-size:13px}
+#mix .mxMaster .db{font-size:11px;font-weight:700}
+#mix .mxV{flex:1;position:relative;margin:6px 0}
+#mix .mxV .tr{position:absolute;left:22px;top:10px;bottom:10px;width:6px;border-radius:3px;background:#2a2030}
+#mix .mxV .fl{position:absolute;left:22px;bottom:10px;width:6px;border-radius:3px;background:var(--ink);opacity:.5}
+#mix .mxV .th{position:absolute;left:9px;width:32px;height:18px;margin-bottom:-9px;border-radius:6px;background:var(--ink);border:2px solid #17111a;box-sizing:border-box;touch-action:none}
+#mix .mxV .th::before{content:'';position:absolute;inset:-12px -8px}
+#mix .mxV b{position:absolute;left:44px;font-size:10px;color:#8a7e91;transform:translateY(50%);font-weight:700}
+#mix .mxV b.z{color:var(--ink)}
+#mix .mxV i{position:absolute;left:32px;width:7px;height:1px;background:#5a4d62}
+#mix .vp{display:flex;width:68px;height:32px;border-radius:8px;overflow:hidden;border:1px solid var(--line)}
+#mix .vp button{flex:1;border:0;border-radius:0;background:var(--btn);color:var(--dim);font-size:11px;font-weight:700;padding:0;min-height:0}
+#mix .vp button.on{background:#1f3a3f;color:#7fd4e0}
+#edit .loading svg{animation:pulse .9s ease-in-out infinite}
+body.mixing #clipLed{right:auto;left:8px}

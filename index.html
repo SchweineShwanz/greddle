@@ -22,12 +22,12 @@
       </div>
       <div id="headWrap"><div id="heads"></div></div>
     </div>
-    <div id="right"><canvas id="cv"></canvas><div id="inMeter" class="hidden" aria-hidden="true"><div id="inFill"></div></div><div id="inClip" class="hidden" aria-label="The input clipped">IN</div><button id="rPlace" class="hidden" aria-label="Place"><svg viewBox="0 0 18 18"><path d="M2 4.5h14M2 13.5h14" opacity=".45"/><path d="M2 9h7M7 6.5L9.5 9 7 11.5"/><rect x="10.5" y="6.8" width="6" height="4.4" rx="1.2" fill="currentColor" stroke="none"/></svg>Place</button></div>
+    <div id="right"><canvas id="cv"></canvas><div id="mix" class="hidden"></div><div id="inMeter" class="hidden" aria-hidden="true"><div id="inFill"></div></div><div id="inClip" class="hidden" aria-label="The input clipped">IN</div><button id="rPlace" class="hidden" aria-label="Place"><svg viewBox="0 0 18 18"><path d="M2 4.5h14M2 13.5h14" opacity=".45"/><path d="M2 9h7M7 6.5L9.5 9 7 11.5"/><rect x="10.5" y="6.8" width="6" height="4.4" rx="1.2" fill="currentColor" stroke="none"/></svg>Place</button></div>
     <div id="dropLine" class="hidden" aria-hidden="true"></div>
     <div id="scrollInd" aria-hidden="true"><div id="scrollThumb"></div></div>
   </div>
   <div id="bar"><div id="meter" aria-hidden="true"><div id="meterFill"></div></div><div id="clipLed" class="hidden" aria-label="The mix clipped">CLIP</div>
-    <button id="bArr" aria-label="Arrange tracks"><svg viewBox="0 0 20 20" class="line"><path d="M3 6h9M3 10h9M3 14h9M16 4v12M14 6l2-2 2 2M14 14l2 2 2-2"/></svg><span>Arrange</span></button>
+    <div id="modeBtns"><button id="bArr" aria-label="Arrange mode"><svg viewBox="0 0 20 20" class="line"><path d="M3 6h9M3 10h9M3 14h9M16 4v12M14 6l2-2 2 2M14 14l2 2 2-2"/></svg></button><button id="bMix" aria-label="Mixer view"><svg viewBox="0 0 20 20" class="line"><path d="M3 5h14M3 10h14M3 15h14"/><rect x="10" y="3" width="3.4" height="4" rx="1" class="fill"/><rect x="5" y="8" width="3.4" height="4" rx="1" class="fill"/><rect x="12" y="13" width="3.4" height="4" rx="1" class="fill"/></svg></button></div>
     <button id="bRec" class="rec" aria-label="Record"><svg viewBox="0 0 18 18"><circle cx="9" cy="9" r="6"/></svg></button>
     <button id="bPlay" class="play" aria-label="Play or pause"><svg viewBox="0 0 18 18" id="playIcon"><path d="M5 3l10 6-10 6z"/></svg></button>
     <button id="bStop" aria-label="Stop"><svg viewBox="0 0 18 18"><rect x="4" y="4" width="10" height="10" rx="1.5"/></svg></button>
@@ -46,16 +46,15 @@
   <div id="menu" class="screen hidden" role="dialog" aria-modal="true">
     <div class="mtop"><button class="back" data-close="menu" aria-label="Close menu">‹</button><h1>Menu</h1><span class="ver" id="verLabel"></span></div>
     <div class="mgrid">
-      <section><h2>Song <span class="sub" id="mTempo"></span></h2>
-        <label class="row"><span>Measure</span><select id="mMeas"></select></label>
-        <label class="row"><span>Grid</span>
-          <select id="mGrid">
-            <option value="flex">Flexible</option><option value="4">1 bar</option><option value="1">1 beat</option><option value="0.5">1/2 beat</option><option value="0.25">1/4 beat</option>
-          </select></label>
-        <div class="sl"><span>Master</span><input type="range" id="mMaster" min="0" max="1" step="0.001" value="0.75"><button class="val tap" id="mMasterVal">0.0 dB</button></div>
-        <label class="sl"><span>Metronome</span><input type="range" id="mClickVol" min="0" max="1.5" step="0.01" value="0.6"></label>
-        <button id="mBars">Insert or remove bars…</button>
-        <button id="mAudio">Audio settings…</button>
+      <section><h2>Project <span class="sub" id="mName"></span></h2>
+        <button id="mProjects">Projects…</button>
+        <button id="mBackup">Back up this project</button>
+        <button id="mNotes">Notes…</button>
+        <div class="mline"></div>
+        <p class="note" id="mStore"></p>
+        <button id="mFolder" class="hidden"><svg viewBox="0 0 18 18" class="pl"><path d="M2 5h5l1.5 2H16v7.5H2z"/></svg> Projects folder…</button>
+        <button id="mTidy" class="hidden">Tidy up project file…</button>
+        <p class="note hidden" id="mTidyNote"></p>
       </section>
       <section><h2>Import and export</h2>
         <button id="mImpStart">Import at start</button>
@@ -67,14 +66,17 @@
         <div class="mline"></div>
         <button id="mExport" class="exp"><svg viewBox="0 0 18 18" class="pl"><path d="M9 12V3M5 7l4-4 4 4M3 11v4h12v-4"/></svg> Export audio…</button>
       </section>
-      <section><h2>Project <span class="sub" id="mName"></span></h2>
-        <button id="mProjects">Projects…</button>
-        <button id="mBackup">Back up this project</button>
-        <div class="mline"></div>
-        <p class="note" id="mStore"></p>
-        <button id="mFolder" class="hidden"><svg viewBox="0 0 18 18" class="pl"><path d="M2 5h5l1.5 2H16v7.5H2z"/></svg> Projects folder…</button>
-        <button id="mTidy" class="hidden">Tidy up project file…</button>
-        <p class="note hidden" id="mTidyNote"></p>
+      <section><h2>Song <span class="sub" id="mTempo"></span></h2>
+        <label class="row"><span>Measure</span><select id="mMeas"></select></label>
+        <label class="row"><span>Grid</span>
+          <select id="mGrid">
+            <option value="flex">Flexible</option><option value="4">1 bar</option><option value="1">1 beat</option><option value="0.5">1/2 beat</option><option value="0.25">1/4 beat</option>
+          </select></label>
+        <label class="sl"><span>Metronome</span><input type="range" id="mClickVol" min="0" max="1.5" step="0.01" value="0.6"></label>
+        <button id="mFit">Fit master</button>
+        <p class="note" id="mFitNote" style="font-size:11px;margin:-4px 0 0">Sets Master so the loudest moment peaks at −1 dB.</p>
+        <button id="mBars">Insert or remove bars…</button>
+        <button id="mAudio">Audio settings…</button>
       </section>
     </div>
   </div>
@@ -110,5 +112,7 @@
 <script src="record.js"></script>
 <script src="recordings.js"></script>
 <script src="export.js"></script>
+<script src="mixer.js"></script>
+<script src="notes.js"></script>
 </body>
 </html>

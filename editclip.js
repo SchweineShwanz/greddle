@@ -293,14 +293,26 @@ const EditClip = (() => {
   }
 
   // ---------- playing the clip ----------
+  // every looping preview that was started, so none can be left playing (two quick taps used to start two)
+  const live = new Set();
+  let tok = 0;
+  function loopSrc(buf) {
+    const ctx = Engine.context(), src = ctx.createBufferSource();
+    src.buffer = buf; src.loop = true; src.connect(ctx.destination);
+    live.add(src); src.onended = () => live.delete(src);
+    return src;
+  }
+  function silenceAll() { tok++; for (const s of [...live]) { try { s.stop(); } catch (e) {} live.delete(s); } }
   async function startPlay() {
     if (!E) return;
     stopPlay(true);
+    const my = ++tok;
+    E.playBtn.classList.add('loading'); // preparing the clip can take a moment the first time
     await Engine.resume();
-    const buf = await App.renderClip(E.w);
-    if (!E) return;
-    const ctx = Engine.context(), src = ctx.createBufferSource();
-    src.buffer = buf; src.loop = true; src.connect(ctx.destination);
+    let buf;
+    try { buf = await App.renderClip(E.w); } finally { if (E && E.playBtn) E.playBtn.classList.remove('loading'); }
+    if (!E || my !== tok) return; // closed, stopped or started again meanwhile
+    const ctx = Engine.context(), src = loopSrc(buf);
     const t0 = ctx.currentTime + 0.06; src.start(t0);
     E.player = { src, t0, dur: buf.duration };
     E.playBtn.innerHTML = ICON.stop; E.playBtn.classList.add('on2');
@@ -308,8 +320,8 @@ const EditClip = (() => {
     requestAnimationFrame(anim);
   }
   function stopPlay(keepIcon) {
+    silenceAll();
     if (!E || !E.player) return;
-    try { E.player.src.stop(); } catch (e) {}
     E.player = null;
     if (!keepIcon) { E.playBtn.innerHTML = ICON.play; E.playBtn.classList.remove('on2'); }
     draw();
@@ -478,6 +490,7 @@ const EditClip = (() => {
   async function wPlay() {
     if (!Wp) return;
     wStop(true);
+    const my = ++tok;
     await Engine.resume();
     let buf = Wp.buf;
     if (Wp.preview) {
@@ -489,8 +502,8 @@ const EditClip = (() => {
       }
       buf = Wp.prev;
     }
-    const ctx = Engine.context(), src = ctx.createBufferSource();
-    src.buffer = buf; src.loop = true; src.connect(ctx.destination);
+    if (!Wp || my !== tok) return;
+    const ctx = Engine.context(), src = loopSrc(buf);
     const t0 = ctx.currentTime + 0.06; src.start(t0);
     Wp.player = { src, t0, dur: buf.duration, preview: Wp.preview };
     wRefresh();
@@ -498,8 +511,8 @@ const EditClip = (() => {
     requestAnimationFrame(anim);
   }
   function wStop(keep) {
+    silenceAll();
     if (!Wp || !Wp.player) return;
-    try { Wp.player.src.stop(); } catch (e) {}
     Wp.player = null;
     if (!keep) wRefresh();
   }
@@ -570,5 +583,7 @@ const EditClip = (() => {
   window.addEventListener('resize', () => { if (Wp) wResize(); });
   window.addEventListener('greddle-resize', () => { if (Wp) wResize(); });
 
-  return { open, restoreSaved, get state() { return E; } };
+  // leaving the app: nothing keeps looping
+  function silence() { silenceAll(); if (E && E.player) { E.player = null; if (E.playBtn) { E.playBtn.innerHTML = ICON.play; E.playBtn.classList.remove('on2'); } } if (Wp && Wp.player) { Wp.player = null; wRefresh(); } }
+  return { silence, open, restoreSaved, get state() { return E; } };
 })();

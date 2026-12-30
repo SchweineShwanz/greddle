@@ -165,6 +165,7 @@ const Export = (() => {
           const ch = await renderTrack(t, A, B, edits, true);
           for (let k = 0; k < 2; k++) { const m = mix[k], c = ch[k]; for (let i = 0; i < n; i++) m[i] += c[i] || 0; }
         }
+        if (edits) { const mg = p.master ?? 1; for (const m of mix) for (let i = 0; i < m.length; i++) m[i] *= mg; } // what you hear: with Master
         files.push({ name: base + ' full song', chs: mix });
       } else {
         for (const t of tracks) { $busy(`Exporting ${App.label(t)}…`); files.push({ name: `${App.label(t)} ${safe(t.name)}`, chs: await renderTrack(t, A, B, edits, false) }); }
@@ -184,6 +185,19 @@ const Export = (() => {
       App.busy(false);
       App.toast(files.length === 1 ? 'Exported to ' + App.saveWhere() : `${files.length} tracks exported as one .zip to ${App.saveWhere()}`);
     } catch (e) { App.busy(false); App.toast('Export failed: ' + e.message); }
+  }
+  // the loudest moment of the whole song as you hear it, before Master
+  async function songPeak(onTrack) {
+    const p = P(), s = App.spb(), rate = Engine.rate(), A = p.songStart, B = Math.max(A + 1, App.songEnd());
+    const n = Math.round((B - A) * s * rate), mix = [new Float32Array(n), new Float32Array(n)];
+    const tracks = p.tracks.filter(t => t.kind !== 'G' && App.heardInMix(t));
+    let k = 0;
+    for (const t of tracks) {
+      if (onTrack) onTrack(++k, tracks.length);
+      const ch = await renderTrack(t, A, B, true, true);
+      for (let c = 0; c < 2; c++) { const m = mix[c], x = ch[c]; for (let i = 0; i < n; i++) m[i] += x[i] || 0; }
+    }
+    return peakOf(mix);
   }
   const $busy = t => { const b = document.getElementById('busyText'); if (b) b.textContent = t; };
 
@@ -250,5 +264,5 @@ const Export = (() => {
     } catch (e) { App.busy(false); App.toast('Export failed: ' + e.message); }
   }
 
-  return { open, cleanup, usedFiles, exportFile };
+  return { songPeak, open, cleanup, usedFiles, exportFile };
 })();
