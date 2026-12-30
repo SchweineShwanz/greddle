@@ -226,6 +226,10 @@ const Engine = (() => {
     if (nListen) { try { await nListen.remove(); } catch (e) {} nListen = null; }
     nListen = await NA().addListener('input', ev => {
       if (!inp || !inp.native) return;
+      // while the audio engine is paused (Greddle in the background) its clock stands still: drop the input,
+      // and line up again from scratch once it runs (otherwise recordings drift and get gaps)
+      if (ctx.state !== 'running') { st.anchor = null; st.recent = []; st.lost = true; return; }
+      if (st.lost) { st.lost = false; ring.length = 0; ringEnd = 0; }
       const raw = atob(ev.data), u = new Uint8Array(raw.length); for (let i = 0; i < raw.length; i++) u[i] = raw.charCodeAt(i);
       const f32 = new Float32Array(u.buffer), n = ev.n, ch = ev.ch, a = new Float32Array(n), b = new Float32Array(n);
       for (let i = 0; i < n; i++) { a[i] = f32[i * ch]; b[i] = ch > 1 ? f32[i * ch + 1] : a[i]; }

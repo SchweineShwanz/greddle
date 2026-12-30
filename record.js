@@ -23,10 +23,21 @@ const Rec = (() => {
   const stamp = () => { const d = new Date(); return pad2(d.getHours()) + ':' + pad2(d.getMinutes()); };
   let L = null; // the recording in progress
 
+  // which input to open now: device numbers change every time something is plugged in, so go by name
+  // (the project's input first), and with nothing chosen prefer a plugged-in recorder over the phone mic
+  async function devFor() {
+    const devs = await Engine.listInputs(), want = App.P && App.P.input;
+    let d = want ? devs.find(x => x.label === want) : null;
+    if (!d && cfg.dev) d = devs.find(x => x.id === cfg.dev) || (cfg.devLabel ? devs.find(x => x.label === cfg.devLabel) : null);
+    if (!d && !want && !cfg.dev && Engine.native()) d = devs.find(x => !/^phone mic/i.test(x.label)) || null;
+    const id = d ? d.id : '';
+    if (id !== cfg.dev || (d && d.label !== cfg.devLabel)) { cfg.dev = id; cfg.devLabel = d ? d.label : ''; saveCfg(); }
+    return id;
+  }
   async function ensureInput() {
     const i = Engine.input();
     if (i && !i.ended) return i;
-    try { App.busy(true, 'Opening the input…'); const n = await Engine.openInput(cfg.dev); App.busy(false); inMeter(); return n; }
+    try { App.busy(true, 'Opening the input…'); const n = await Engine.openInput(await devFor()); App.busy(false); inMeter(); return n; }
     catch (e) { App.busy(false); App.toast('No input: ' + (e.message || e) + '. Allow the microphone for Greddle and plug in your recorder.'); return null; }
   }
 
@@ -197,6 +208,7 @@ const Rec = (() => {
   async function calibrate() {
     const inp = await ensureInput(); if (!inp) return null;
     App.halt(); await Engine.resume();
+    const j0 = Engine.nativeInfo() ? Engine.nativeInfo().jumps : 0;
     const rate = Engine.rate(), base = Engine.now() + 0.8, step = 1.2, times = [];
     let closeD = null; const prog = el('p', { style: 'font-size:15px;font-weight:600', text: 'Get ready…' });
     App.dialog((d, close) => { closeD = close; d.append(el('h3', { text: 'Calibrating' }), el('p', { class: 'note', text: 'Hold the headphones against the mic. The bar should jump at every click.' }), levelBar(), prog); });
@@ -217,6 +229,8 @@ const Rec = (() => {
       for (let i = 0; i < win; i++) if (Math.max(Math.abs(a[i]), Math.abs(b[i])) >= th) { offs.push(i); break; }
     }
     if (offs.length < 5) { App.toast(`Calibration failed: ${offs.length} of 8 clicks heard. Hold the headphones closer to the mic or turn up the volume, then try again.`); return null; }
+    // the input jumped during the measurement: the result can't be trusted, don't keep it
+    if (Engine.nativeInfo() && Engine.nativeInfo().jumps > j0) { App.toast('The input stuttered during the measurement, so it wasn\'t kept. Press Reconnect input and calibrate again.'); return null; }
     offs.sort((x, y) => x - y);
     const med = offs[offs.length >> 1], spread = (offs[offs.length - 2] - offs[1]) / rate * 1000, ms = Math.round(med / rate * 10000) / 10;
     if (spread > 3) {
@@ -252,7 +266,7 @@ const Rec = (() => {
       sel.append(el('option', { value: '', text: 'Default input' }));
       devs.forEach(dv => sel.append(el('option', { value: dv.id, text: dv.label })));
       sel.value = cfg.dev && devs.some(x => x.id === cfg.dev) ? cfg.dev : '';
-      sel.onchange = async () => { cfg.dev = sel.value; saveCfg(); const dv = devs.find(x => x.id === sel.value); App.P.input = dv ? dv.label || '' : ''; App.dirty(); Engine.closeInput(); await ensureInput(); paint(); };
+      sel.onchange = async () => { cfg.dev = sel.value; const dv = devs.find(x => x.id === sel.value); cfg.devLabel = dv ? dv.label : ''; saveCfg(); App.P.input = dv ? dv.label || '' : ''; App.dirty(); Engine.closeInput(); await ensureInput(); paint(); };
       const body = el('div', { style: 'display:flex;flex-direction:column;gap:4px' });
       const meter = levelBar();
       const paint = () => {
@@ -318,7 +332,8 @@ const Rec = (() => {
   let dcT = 0;
   Engine.onDevices(() => {
     clearTimeout(dcT);
-    dcT = setTimeout(async () => { const changed = await useProjectInput(); if (Engine.input() || changed) reconnect(true); }, 700);
+    // Android needs a moment before a plugged-in recorder can be opened
+    dcT = setTimeout(async () => { await useProjectInput(); if (Engine.input() && !L) reconnect(true); }, 1500);
   });
   // each project remembers its input by name; when that device is there (also when plugged in later), use it
   async function useProjectInput() {
