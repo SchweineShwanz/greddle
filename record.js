@@ -57,7 +57,7 @@ const Rec = (() => {
     const when = Engine.now() + 0.35 + countDur;
     for (let k = 0; k < beats; k++) Engine.countClick(when - countDur + k * s, k % p.bpb === 0);
     const Lf = Math.round(ms / 1000 * rate), chans = cfg.chans === 'Mono' ? 1 : 2, num = p.nextRec++;
-    const w = new Media.Writer(`R${pad2(num)} ${stamp()}`, rate, chans, 'recording');
+    const w = new Media.Writer(`R${App.numStr(num)} ${stamp()}`, rate, chans, 'recording');
     const rec = { id: Media.uid('r'), kind: 'R', num, name: '', tag: null, file: w.f.id, start: startBeat, len: 1, offset: countDur, loop: null, vol: 1, created: Date.now(), status: 'recording', lat: ms, input: inp.label };
     p.recordings.push(rec);
     await App.save();
@@ -75,9 +75,9 @@ const Rec = (() => {
       },
       get label() {
         const el2 = Engine.now() - when;
-        if (el2 < 0) return `R${pad2(num)} · count-in`;
-        if (this.loopOn) return `R${pad2(num)} · recording take ${Math.floor(el2 / (this.loopLen * s)) + 1}`;
-        return `R${pad2(num)} · recording`;
+        if (el2 < 0) return `R${App.numStr(num)} · count-in`;
+        if (this.loopOn) return `R${App.numStr(num)} · recording take ${Math.floor(el2 / (this.loopLen * s)) + 1}`;
+        return `R${App.numStr(num)} · recording`;
       },
     };
     Engine.onInput(onInput);
@@ -129,11 +129,13 @@ const Rec = (() => {
     // whole beats only, so the clip is all sound; the file keeps the rest, so the edge can be pulled out later
     if (!rec.loop) rec.len = Math.max(1, Math.floor(el2 / s + 1e-6));
     rec.status = 'done';
+    rec.normOn = !!App.setting('normRec'); // the R track's Normalize toggle
     p.rec.shown = rec.id;
     App.setRecording(false); App.renderHeads(); App.draw();
+    await App.calcNorm(rec); App.applyAll();
     await App.save(); App.busy(false);
     const gt = rec.gaps.n ? ` · ${rec.gaps.n} input gap${rec.gaps.n > 1 ? 's' : ''} (${rec.gaps.ms} ms missing)` : '';
-    App.toast((rec.loop ? `R${pad2(rec.num)} saved · take ${rec.loop.take + 1} of ${rec.loop.n}` : `R${pad2(rec.num)} saved`) + gt);
+    App.toast((rec.loop ? `R${App.numStr(rec.num)} saved · take ${rec.loop.take + 1} of ${rec.loop.n}` : `R${App.numStr(rec.num)} saved`) + gt);
   }
   // after a crash or empty battery: keep what was stored
   // trashed recordings go for good after 7 days, unless a clip in any project still uses their audio

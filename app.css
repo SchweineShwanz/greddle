@@ -282,3 +282,29 @@ body.mixing #rDrop{display:none}
 #mix .vp button.on{background:#1f3a3f;color:#7fd4e0}
 #edit .loading svg{animation:pulse .9s ease-in-out infinite}
 body.mixing #clipLed{right:auto;left:8px}
+/* v1.2: switches, the R dropdown's Trash + Archive + Place */
+.tog{width:52px;height:30px;min-height:0;border-radius:15px;flex:none;position:relative;background:#3b3042;border:0;padding:0}
+.tog i{position:absolute;top:3px;left:3px;width:24px;height:24px;border-radius:12px;background:#ab9fb2;transition:left .15s}
+.tog.on{background:#7fd4e0}
+.tog.on i{left:25px;background:#0b2226}
+.togrow{gap:10px;align-items:center}
+.togrow .tl{flex:1;width:auto;line-height:1.25}
+.togrow small{color:#8a7e91;font-size:11px}
+.binb{width:56px;flex:none;color:#ff8a80;border-color:#ff8a8055;display:grid;place-items:center;padding:0}
+.binb svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.6}
+#pop button.wide{width:100%;display:flex;align-items:center;justify-content:center;gap:6px}
+.normb{border-color:#7fd4e0 !important;color:#bfeef4 !important;flex:none}
+.irow .gl{font-size:12px;font-weight:700;color:#f2edf4;white-space:nowrap}
+.sl2 .normb{margin-left:6px}
+#dlg button.fn{width:100%;display:flex;flex-direction:column;align-items:flex-start;gap:2px;padding:10px 14px;min-height:0;text-align:left;margin-bottom:8px}
+#dlg button.fn b{font-size:15px}
+#dlg button.fn small{color:#ab9fb2;font-size:12px;font-weight:500}
+#menu .ver{font-size:12px;color:#8a7e91}
+.palb{display:flex;align-items:center;gap:10px;padding:10px 4px 4px;border-bottom:1px solid var(--line);margin-top:4px}
+.palb b{font-family:'Space Grotesk',sans-serif;font-size:15px}
+.palb small{flex:1;color:#8a7e91;font-size:12px}
+body.mixing #rPlace{display:none !important}
+#mix .mxSl .mt{position:absolute;left:0;right:0;top:50%;margin-top:9px;height:3px;border-radius:2px;background:#2a2030;pointer-events:none}
+#mix .mxSl .mt i{position:absolute;left:0;top:0;bottom:0;width:0;border-radius:2px;background:currentColor;opacity:.85}
+#mix .mxSl .mt b{position:absolute;right:-6px;top:-2px;width:4px;height:7px;border-radius:1px;background:#3b3042}
+#mix .mxSl .mt b.on{background:#ff5a4e}

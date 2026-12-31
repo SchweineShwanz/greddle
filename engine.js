@@ -56,6 +56,15 @@ const Engine = (() => {
     n.gain.gain.setTargetAtTime(volume, ctx.currentTime, 0.015);
     n.pan.pan.setTargetAtTime(pan, ctx.currentTime, 0.015);
   }
+  // meters for the mixer view: a small listener after a track's fader and pan, made only when asked
+  const trackBuf = new Float32Array(1024);
+  function trackLevel(id) {
+    const n = trackNodes.get(id); if (!n) return 0;
+    if (!n.an) { n.an = ctx.createAnalyser(); n.an.fftSize = 1024; n.pan.connect(n.an); }
+    n.an.getFloatTimeDomainData(trackBuf);
+    let m = 0; for (let i = 0; i < trackBuf.length; i++) { const v = Math.abs(trackBuf[i]); if (v > m) m = v; }
+    return m;
+  }
   function setMaster(v) { init(); master.gain.setTargetAtTime(v, ctx.currentTime, 0.015); }
   function setClick(v) { init(); clickBus.gain.setTargetAtTime(v, ctx.currentTime, 0.01); }
 
@@ -337,7 +346,7 @@ const Engine = (() => {
   return { buffers: () => Object.keys(BUFFERS), buffer: () => bufName, setBuffer(n) { bufName = n; try { localStorage.setItem('greddle_buffer', JSON.stringify(n)); } catch (e) {} },
     inputPeakSince,
     inputGaps: () => ({ gaps, ms: gapFrames / (ctx ? ctx.sampleRate : 48000) * 1000 }), inputPeakHold: () => { const v = inPeakHold; inPeakHold = 0; return v; },
-    suspend, listInputs, onDevices, nativeOn, native: () => !!NA(), nativeInfo: () => nState ? { jumps: nState.jumps, drift: nState.drift } : null,
+    trackLevel, suspend, listInputs, onDevices, nativeOn, native: () => !!NA(), nativeInfo: () => nState ? { jumps: nState.jumps, drift: nState.drift } : null,
     openInput, closeInput, input: () => inp, inputLevel: () => { const v = inPeak; inPeak *= 0.9; return v; }, inputEnd: () => ringEnd, inputRange, onInput: cb => { onCap = cb; }, impulse, countClick,
     init, level, renderStretch, XF: () => XF, resume, rate, now, outLatency, context, setTrack, setMaster, setClick, cached, load, dropFile, playSlice, click, stopAll, decode, createBuffer, renderVarispeed };
 })();

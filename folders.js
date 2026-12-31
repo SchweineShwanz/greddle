@@ -98,6 +98,7 @@ const Folders = (() => {
     const nf = {}; for (const [fid, m] of Object.entries(j.files || {})) nf[map.get(fid)] = m;
     j.files = nf;
     j.project.id = Media.uid('p'); j.project.name = (j.project.name || dir) + ' (copy)';
+    while ([...projects.values()].some(e => e.p.name.toLowerCase() === j.project.name.toLowerCase())) j.project.name += ' (copy)';
     await FS().writeFile({ path: `${dir}/.project.json`, data: toB64(new TextEncoder().encode(JSON.stringify(j))) });
     try { await FS().remove({ path: `${dir}/${MF}` }); } catch (e) {} // its safety copy knows the old ids: made again
     return j;

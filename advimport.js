@@ -45,8 +45,12 @@ const AdvImport = (() => {
     start({ buf, name: imp.name, imp });
   }
   function start(o) {
+    if (typeof Rec !== 'undefined' && Rec.live && Rec.live()) { App.toast('Stop recording first'); return; }
     S = { buf: o.buf, orig: o.buf, name: o.name, init: o.init || null, title: o.title, onApply: o.onApply || null, imp: o.imp || null, click: false, player: null };
     S.origPeaks = makePeaks(o.buf);
+    // normalizing: once when it opens, if that import (or, from the menu, the Settings default) has it on; after that by hand
+    S.gain = 1;
+    if (!o.onApply) { const on = o.imp ? !!o.imp.normOn : !!App.setting('normImp'); if (on) S.gain = Media.normGainOfBuffer(o.buf, App.setting('ignorePeak')); }
     reset();
     build();
     $('imp').classList.remove('hidden');
@@ -110,7 +114,19 @@ const AdvImport = (() => {
     S.warpSeg = el('span'); S.pitch = el('div', { class: 'pitch' }); S.info = el('span', { class: 'info' }); S.chanSeg = el('span');
     S.prevBtn = el('button', { class: 'ib pv', text: 'Preview' });
     S.prevBtn.onclick = () => { S.preview = !S.preview; refresh(); if (S.player) startPlay(); };
-    r2.append(el('span', { style: 'font-size:12px;font-weight:700;color:#c3adff', text: 'Warp' }), S.warpSeg, S.pitch, S.prevBtn, S.info, S.chanSeg);
+    const extra = [];
+    if (!S.onApply) {
+      S.gainLbl = el('span', { class: 'gl', text: 'clip vol ' + App.dbFmt(S.gain) });
+      const nb = el('button', { class: 'ib normb', text: 'Normalize' });
+      nb.onclick = () => {
+        S.gain = Media.normGainOfBuffer(selectionBuffer(), App.setting('ignorePeak'));
+        S.gainLbl.textContent = 'clip vol ' + App.dbFmt(S.gain);
+        if (S.player) S.player.out.gain.value = S.gain;
+        App.toast(`Normalized: clip vol ${App.dbFmt(S.gain)}`);
+      };
+      extra.push(nb, S.gainLbl);
+    }
+    r2.append(el('span', { style: 'font-size:12px;font-weight:700;color:#c3adff', text: 'Warp' }), S.warpSeg, S.pitch, S.prevBtn, ...extra, S.info, S.chanSeg);
     box.append(top, area, r1, r2);
     attachGestures();
     refresh();
@@ -363,7 +379,7 @@ const AdvImport = (() => {
       buf = S.prev; rate = 1;
     }
     if (!S || my !== tok) return; // stopped, closed or started again meanwhile
-    const out = ctx.createGain(); out.connect(ctx.destination);
+    const out = ctx.createGain(); out.gain.value = S.gain || 1; out.connect(ctx.destination);
     const clickGain = ctx.createGain(); clickGain.gain.value = S.click ? 0.7 : 0; clickGain.connect(out);
     const s1 = ctx.createBufferSource(); s1.buffer = buf; s1.loop = true; s1.playbackRate.value = rate; s1.connect(out);
     const s2 = ctx.createBufferSource(); s2.buffer = clickBuffer(buf.length, buf.sampleRate); s2.loop = true; s2.playbackRate.value = rate; s2.connect(clickGain);
@@ -405,7 +421,7 @@ const AdvImport = (() => {
       App.busy(false);
       const N = S.N;
       close();
-      App.placeImported(f, N, at, orig, imp);
+      App.placeImported(f, N, at, orig, imp, S.gain);
     } catch (e) { App.busy(false); App.toast('Import failed: ' + e.message); }
   }
 

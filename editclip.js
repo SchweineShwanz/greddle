@@ -25,6 +25,7 @@ const EditClip = (() => {
 
   // ---------- open / close ----------
   function open(t, c, saved) {
+    if (typeof Rec !== 'undefined' && Rec.live && Rec.live()) { App.toast('Stop recording first'); return; }
     const f = App.files.get((saved && saved.w.file) || c.file);
     if (!f) { App.toast('The audio of this clip is missing'); return; }
     E = { t, c, f, w: copy(c), orig: copy(c), grid: 1, mode: 'Draw volume', player: null, view: { b0: c.start - c.len * 0.12, span: c.len * 1.24 } };
@@ -81,15 +82,17 @@ const EditClip = (() => {
     const rst = el('button', { class: 'ib', text: 'Reset' });
     rst.onclick = () => App.confirmDialog('Reset this clip?', 'Edges, slide, volume line and clip volume go back to how they were when you opened Edit clip.', 'Reset', () => { E.w = copy(E.orig); E.f = App.files.get(E.w.file); E.vol.setGain(E.w.gain); changed(); });
     E.modeBox = el('div', { style: 'display:flex;align-items:center;gap:6px;margin-left:auto;flex:none' });
-    r1.append(E.gridBtn, E.modeSeg, warp, align, norm, rst);
+    r1.append(E.gridBtn, E.modeSeg, warp, align, rst);
     const r2 = el('div', { class: 'irow w' });
     E.playBtn = ibtn(ICON.play, '', 'Play the clip as a loop', () => E.player ? stopPlay() : startPlay());
-    E.vol = App.fader('Clip vol', E.w.gain, v => { E.w.gain = v; changed(); }, null, 12);
+    E.vol = App.fader('Clip vol', E.w.gain, v => { E.w.gain = v; changed(); }, null, 24);
     E.vol.className = 'sl2';
+    norm.classList.add('normb'); E.vol.append(norm); // Normalize sets Clip vol, so it sits right next to it
     E.info = el('span', { class: 'info', text: 'Snaps to the chosen grid.' });
     r2.append(E.playBtn, E.vol, E.info, E.modeBox);
     box.append(top, area, r2, r1);
     gestures();
+    E.ver = 0; prepare().catch(() => {}); // ready by the time you press Play
     refresh();
   }
   function refresh() {
@@ -111,7 +114,20 @@ const EditClip = (() => {
     draw();
   }
   let restartT = 0;
+  // the clip as it sounds: worked out once when Edit clip opens, kept until the next edit (and then only again on Play)
+  function prepare() {
+    const ver = E.ver, w = JSON.parse(JSON.stringify(E.w));
+    const p = App.renderClip(w).then(buf => { if (E && E.ver === ver) E.cache = { ver, buf }; return buf; });
+    E.pending = { ver, p };
+    return p;
+  }
+  async function clipBuffer() {
+    if (E.cache && E.cache.ver === E.ver) return E.cache.buf;
+    if (E.pending && E.pending.ver === E.ver) return E.pending.p;
+    return prepare();
+  }
   function changed() {
+    E.ver = (E.ver || 0) + 1; // the kept sound is out of date now; worked out again on the next Play
     refresh(); keep();
     if (E.player) { clearTimeout(restartT); restartT = setTimeout(startPlay, 250); }
   }
@@ -271,24 +287,17 @@ const EditClip = (() => {
     jm = el('div', { style: `position:absolute;z-index:6;left:${Math.min(window.innerWidth - 170, cx + 14)}px;top:${Math.max(4, cy - 50)}px;background:#2a2030;border:1px solid #5a4b63;border-radius:12px;padding:8px;box-shadow:0 12px 32px rgba(0,0,0,.6)` }, b);
     $('edit').append(jm);
   }
-  // Normalize: a new file of this clip's audio, turned up or down so the peak is at 0 dB.
-  // Clip vol and the volume line stay as they are, on top. The original file is kept.
+  // Normalize: Clip vol is set so the loudest moment of this clip as it is now (between its edges,
+  // without the volume line) lands at −1 dB. No new file, nothing remembered: it's just Clip vol.
   async function normalize() {
     stopPlay();
     App.busy(true, 'Normalizing…');
     try {
-      const w = E.w, raw = await App.renderClip({ ...w, gain: 1, env: null, mute: false }, true);
-      let pk = 0;
-      for (let c = 0; c < raw.numberOfChannels; c++) { const d = raw.getChannelData(c); for (let i = 0; i < d.length; i++) { const v = Math.abs(d[i]); if (v > pk) pk = v; } }
-      if (pk < 1e-5) { App.busy(false); App.toast('This clip is silent'); return; }
-      const k = 0.999 / pk;
-      for (let c = 0; c < raw.numberOfChannels; c++) { const d = raw.getChannelData(c); for (let i = 0; i < d.length; i++) d[i] *= k; }
-      const nm = nameOf().replace(/ \((aligned|warped|normalized)\)$/, '');
-      const nf = await Media.fromAudioBuffer(raw, nm + ' (normalized)', 'bounce');
-      App.files.set(nf.id, nf); App.derive(w.file, nf.id);
-      Object.assign(w, { file: nf.id, offset: 0 }); E.f = nf;
-      App.busy(false); changed();
-      App.toast(`Normalized: ${App.dbFmt(k)} into a new file. Tap Done to keep it.`);
+      const buf = await App.renderClip({ ...E.w, gain: 1, env: null, mute: false }, true);
+      const g = Media.normGainOfBuffer(buf, App.setting('ignorePeak'));
+      App.busy(false);
+      E.w.gain = g; E.vol.setGain(g); changed();
+      App.toast(`Normalized: Clip vol ${App.dbFmt(g)}`);
     } catch (e) { App.busy(false); App.toast('Normalize failed: ' + e.message); }
   }
 
@@ -310,7 +319,7 @@ const EditClip = (() => {
     E.playBtn.classList.add('loading'); // preparing the clip can take a moment the first time
     await Engine.resume();
     let buf;
-    try { buf = await App.renderClip(E.w); } finally { if (E && E.playBtn) E.playBtn.classList.remove('loading'); }
+    try { buf = await clipBuffer(); } finally { if (E && E.playBtn) E.playBtn.classList.remove('loading'); }
     if (!E || my !== tok) return; // closed, stopped or started again meanwhile
     const ctx = Engine.context(), src = loopSrc(buf);
     const t0 = ctx.currentTime + 0.06; src.start(t0);

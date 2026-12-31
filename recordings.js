@@ -161,7 +161,7 @@ const Recs = (() => {
     const r = cur();
     if (r) { const f = App.fader(isRec() ? 'Rec' : 'Vol', r.vol ?? 1, v => setVol(r, v)); S.vol.append(...f.childNodes); }
   }
-  function setVol(r, v) { r.vol = v; if (!isRec() && S.preview && S.preview.item === r.id) S.preview.vol = v; App.applyAll(); App.dirty(); }
+  function setVol(r, v) { r.vol = v; if (!isRec() && S.preview && S.preview.item === r.id) S.preview.vol = v * App.normOf(r); App.applyAll(); App.dirty(); }
   function choose(r) {
     if (isRec()) P().rec.shown = r.id; else S.cur = r.id;
     App.applyAll(); closeMenu(); paint();
@@ -176,7 +176,7 @@ const Recs = (() => {
   // ---------- playback ----------
   function previewTrack(r) {
     const f = fileOf(r); if (!f) return null;
-    return { id: 'P', item: r.id, vol: r.vol ?? 1, clips: [{ id: 'p' + r.id, file: r.file, start: 0, len: (f.length / f.rate) / spb(), offset: 0, gain: 1, env: null, mute: false }] };
+    return { id: 'P', item: r.id, vol: (r.vol ?? 1) * App.normOf(r), clips: [{ id: 'p' + r.id, file: r.file, start: 0, len: (f.length / f.rate) / spb(), offset: 0, gain: 1, env: null, mute: false }] };
   }
   async function play() {
     if (isRec()) { await App.play(S.sel ? S.sel.a : S.marker, null, true); anim(); return; }
@@ -269,6 +269,8 @@ const Recs = (() => {
       menu.append(el('div', { class: 'row', style: 'gap:6px' }, nm, tg));
     } else menu.append(el('div', { style: 'font-size:13px', text: (r.name || '') + (App.tagOf(r) ? ' · ' + App.tagOf(r).name : '') }));
     menu.append(App.fader('Vol', r.vol ?? 1, v => { setVol(r, v); paintBar(); }));
+    // Normalize: worked out when it came into the list; this says whether it's used (here, and when placing)
+    menu.append(App.toggleRow('Normalize', null, !!r.normOn, async on => { r.normOn = on; await App.calcNorm(r); setVol(r, r.vol ?? 1); }));
     if (isRec() && r.loop && folder !== 'trash') {
       const v = el('b', { style: 'flex:1;text-align:center', text: `take ${r.loop.take + 1} of ${r.loop.n}` });
       const step = d => { r.loop.take = Math.max(0, Math.min(r.loop.n - 1, r.loop.take + d)); v.textContent = `take ${r.loop.take + 1} of ${r.loop.n}`; App.applyAll(); App.dirty(); draw(); if (App.T.playing && r.id === P().rec.shown) { App.pause(); play(); } };

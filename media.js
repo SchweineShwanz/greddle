@@ -200,5 +200,37 @@ const Media = (() => {
     return meta.project;
   }
 
-  return { filesOf, remapFiles, PEAK, uid, Writer, fromAudioBuffer, importFile, readRange, exportBackup, importBackup };
+  // ---------- normalizing: how far to turn something up or down so its loudest moment is at −1 dB ----------
+  // Looks at the loudest moment of each 10 ms. With ignorePeak, a single odd peak (one clap or hit: at most a
+  // few such moments standing more than 6 dB above the loudest 1% of the rest) doesn't count. At most +24 dB.
+  const TARGET = Math.pow(10, -1 / 20), MAXUP = Math.pow(10, 24 / 20);
+  function gainFromBlocks(bl, ignorePeak) {
+    if (!bl.length) return 1;
+    const sorted = Float32Array.from(bl).sort();
+    let pk = sorted[sorted.length - 1];
+    if (ignorePeak && sorted.length > 50) {
+      const q = sorted[Math.floor(sorted.length * 0.99) - 1];
+      let k = sorted.length - 1; while (k > 0 && sorted[k] > q * 2) k--;
+      const outliers = sorted.length - 1 - k;
+      if (outliers > 0 && outliers <= 4) pk = sorted[k];
+    }
+    if (pk < 1e-5) return 1; // silent: leave it
+    return Math.min(MAXUP, TARGET / pk);
+  }
+  function blocksOf(chs, rate, from = 0, to) {
+    const n = to == null ? chs[0].length : to, step = Math.max(1, Math.round(rate / 100)), out = [];
+    for (let i = from; i < n; i += step) { let m = 0; const e = Math.min(n, i + step); for (const d of chs) for (let j = i; j < e; j++) { const v = Math.abs(d[j]); if (v > m) m = v; } out.push(m); }
+    return out;
+  }
+  async function normGainOfFile(fileId, ignorePeak) {
+    const f = await DB.getFile(fileId); if (!f) return 1;
+    const bl = [];
+    for (let i = 0; i < f.chunks; i++) { const d = await DB.getChunk(fileId, i); if (d) for (const b of blocksOf(d, f.rate)) bl.push(b); }
+    return gainFromBlocks(bl, ignorePeak);
+  }
+  function normGainOfBuffer(buf, ignorePeak) {
+    const chs = []; for (let c = 0; c < buf.numberOfChannels; c++) chs.push(buf.getChannelData(c));
+    return gainFromBlocks(blocksOf(chs, buf.sampleRate), ignorePeak);
+  }
+  return { normGainOfFile, normGainOfBuffer, gainFromBlocks, filesOf, remapFiles, PEAK, uid, Writer, fromAudioBuffer, importFile, readRange, exportBackup, importBackup };
 })();

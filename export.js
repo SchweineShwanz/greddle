@@ -62,7 +62,7 @@ const Export = (() => {
     let gain = 1, pan = 0;
     if (edits) {
       const g = App.groupOf(t);
-      gain = t.vol * (g ? g.vol : 1); pan = t.pan;
+      gain = t.vol * (g ? g.vol : 1); pan = App.panOf(t);
       if (mix && !App.heardInMix(t)) gain = 0;
     }
     if (!gain) return out;
